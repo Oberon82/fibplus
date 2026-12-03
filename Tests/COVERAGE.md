@@ -11,6 +11,14 @@ Status: [x] written, [ ] to do. "Written" does not mean passed.
 - a `config` value over 255 bytes is refused with "maximum size 255 bytes", although the DPB is
   written in version 2 (`LongConfigValueIsSent`). Probably a limit of Firebird, not proven.
 
+## Win64
+- `*TypeTests.*.double` fails for -2.5E-300: probably `StrToFloat` of the test, which has no
+  80 bit `Extended` there, gives another last bit than the server does. Not proven.
+
+## Memory
+`run-tests.ps1 -Leaks` still reports about two dozen tests which keep 20 to 840 bytes, mostly one
+per fixture. Not analysed.
+
 ## Library errors found by these tests (2026-12-03)
 The tests need these fixes in the library; without them they fail.
 - `QueryValueAsStr` converted to the system code page and lost other characters
@@ -22,6 +30,9 @@ The tests need these fixes in the library; without them they fail.
 - `AsBcd` of a parameter rejected 39 digit INT128 values (`*TypeTests.*.int128`)
 - a dataset value which starts with byte 0 was posted as NULL (`*DataSet*.char_octets`,
   `varbinary`)
+- a database created again under the name of a dropped one got its metadata
+  (`RecreatedDatabaseHasNewPrimaryKey`, `RecreatedDatabaseHasNewProcedure`)
+- `DropDatabase` kept statement handles (`PreparedQueryAfterRecreate`)
 - `DropDatabase` after a metadata lookup: freeing the database raised 08003
   (`DropDatabaseAfterMetadataLookup`; `TearDown` of the other tests reconnects first)
 - `isc_cancel_blob` was never loaded: stopping a BLOB write from a progress callback called
@@ -62,8 +73,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 ## TFIBDatabase (`Test.Database.pas`)
 - [x] open, close, wrong password
 - [x] `ConnectParams`, `DBParams`, character sets (`Test.Params.pas`)
-- [ ] create / drop, SQL dialect
-- [ ] `Execute`, `QueryValue(s)`, `Gen_Id`
+- [x] create / drop, recreate under the same name, SQL dialect 1 (`Test.DatabaseMethods.pas`)
+- [x] `Execute`, `QueryValue(s)`, `Gen_Id` and its cache, `CreateGUIDDomain`
 - [x] information (`Test.DatabaseInfo.pas`): server and database info, statistics, transaction
   lists, `GetTableNames`, `GetFieldNames`, context variables, `GetServerTime`, `Capabilities`
 - [x] garbage collection counts and write-ahead log values (only form and no failure),
@@ -78,7 +89,9 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   `Test.DataSetTypes`); BLOB, array, time zones, large values (`Test.SpecialTypes`)
 - [x] BLOB copy between parameters, files, progress, stopped writes, swap directory
   (`Test.Blobs.pas`)
-- [ ] BLOB filters, NaN / infinity of `DECFLOAT`, time zones in a dataset
+- [x] `INT128`, `DECFLOAT` and time zone values in the server format, NaN / infinity, time zones in a
+  dataset (`Test.Fb4Types.pas`)
+- [ ] BLOB filters
 - [x] options `qoStartTransaction`, `qoAutoCommit`, `qoTrimCharFields`, `qoNoForceIsNull`
   (`Test.QueryFeatures.pas`)
 - [x] `Prepare`, `Plan`, `ExecWP`, `ExecWPS`, `ExecProcedure`, `ExecuteImmediate`, `CursorName`

@@ -31,7 +31,10 @@ uses
   Test.Params in 'Test.Params.pas',
   Test.Arrays in 'Test.Arrays.pas',
   Test.SharedHandle in 'Test.SharedHandle.pas',
-  Test.ErrorPaths in 'Test.ErrorPaths.pas';
+  Test.ErrorPaths in 'Test.ErrorPaths.pas',
+  Test.Fb4Types in 'Test.Fb4Types.pas',
+  Test.DatabaseMethods in 'Test.DatabaseMethods.pas',
+  Test.LeakMonitor in 'Test.LeakMonitor.pas';
 
 procedure RunConsole;
 var
@@ -39,6 +42,7 @@ var
   Results: IRunResults;
 begin
   TDUnitX.CheckCommandLine;
+  RegisterLeakMonitor;
   Runner := TDUnitX.CreateRunner;
   Runner.UseRTTI := True;
   Runner.FailsOnNoAsserts := True;

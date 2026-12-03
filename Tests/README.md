@@ -17,3 +17,8 @@ Firebird server is needed. Environment variables override the defaults:
 
 Build in the IDE, then run `.\run-tests.ps1` (optionally `-Filter Test.Transaction`). It writes
 `bin\results.xml` and `bin\results.log` and prints the failed tests.
+
+- `-Platform Win64` runs `bin\Win64\FIBTests.exe` (build the Win64 target first). It needs a 64-bit
+  `fbclient.dll`: `FIB_TEST_CLIENT64`, the folder of a 64-bit Firebird 5 server, or `bin\Win64`.
+- `-Leaks` checks every test for memory leaks (`Test.LeakMonitor.pas`). The check counts the memory of
+  the RTL memory manager, so memory kept on purpose (caches, the first use of a class) shows as well.
