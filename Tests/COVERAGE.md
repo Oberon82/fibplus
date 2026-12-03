@@ -1,0 +1,101 @@
+# Test coverage plan
+
+Goal: a safety net before `IFIBClientLibrary` is wrapped. Priority: everything that reaches the
+client library (data and transactions). Member lists are in `..\Docs\reference`.
+
+Status: [x] written, [ ] to do. "Written" does not mean passed.
+
+## Known behaviour which fails a test
+- `TFIBQuery` returns a `CHAR(10)` value padded to its byte length, 40 characters with a UTF8
+  connection (`CharKeepsDeclaredLength`). Left unchanged: applications may rely on it.
+
+## Library errors found by these tests (2026-12-03)
+The tests need these fixes in the library; without them they fail.
+- `AsBcd` of a parameter rejected 39 digit INT128 values (`*TypeTests.*.int128`)
+- a dataset value which starts with byte 0 was posted as NULL (`*DataSet*.char_octets`,
+  `varbinary`)
+- `DropDatabase` after a metadata lookup: freeing the database raised 08003
+  (`DropDatabaseAfterMetadataLookup`; `TearDown` of the other tests reconnects first)
+- `isc_cancel_blob` was never loaded: stopping a BLOB write from a progress callback called
+  address 0 (`StoppedFileLoadStoresNoPartialBlob`, `StoppedFieldWriteStoresNoPartialBlob`)
+- a master-detail link did not reopen the detail when a BLOB parameter changed
+  (`MasterDetailByBlobParam`)
+
+## Status vector (`Test.StatusVector.pas`)
+The status vector will be wrapped too: errors and warnings must keep reaching the user unchanged.
+- [x] codes, `SQLCode`, `SQLState`, arguments, numbers, messages, unicode
+- [x] raw `StatusVectorArray`, `CheckStatusVector`, per thread, `OnWarning`
+- [x] `TFIBErrorHandler`, lost connection errors, statement timeout (`Test.ErrorHandler.pas`)
+- [ ] `TFIBErrorHandler`: `keSecurity`, `ErrorLexems`; `OnExecuteError` with a status vector
+
+## TFIBTransaction (`Test.Transaction.pas`)
+- [x] start / commit / rollback, state errors
+- [x] retaining operations
+- [x] savepoints, `ExecSQLImmediate`
+- [x] `TRParams`, `TPBMode`: isolation, read only, lock conflict
+- [x] events, `TransactionID`
+- [x] several databases (`AddDatabase`)
+- [x] `TimeoutAction` on disconnect
+- [ ] `Timeout` timer, `WatchUncommitedUpdates`
+
+## TFIBDatabase (`Test.Database.pas`)
+- [x] open, close, wrong password
+- [ ] create / drop, `ConnectParams`, `DBParams`, character sets, SQL dialect
+- [ ] `Execute`, `QueryValue(s)`, `Gen_Id`
+- [x] information (`Test.DatabaseInfo.pas`): server and database info, statistics, transaction
+  lists, `GetTableNames`, `GetFieldNames`, context variables, `GetServerTime`, `Capabilities`
+- [x] garbage collection counts and write-ahead log values (only form and no failure),
+  `Session` timeouts, cancel operation, lost and dropped connection (`Test.Connection.pas`)
+- [ ] connection and transaction events, `OnWarning`
+- [ ] shared `Handle`, restore connect timer
+- [ ] `ShutDown` / `Online`, blob filters, `LibraryName`
+
+## TFIBQuery (`Test.Query.pas`)
+- [x] unicode and null parameters, fetch, `RowsAffected`, duplicate key
+- [x] every data type: insert, select, update, null, search (`Test.TypeCases`, `Test.QueryTypes`,
+  `Test.DataSetTypes`); BLOB, array, time zones, large values (`Test.SpecialTypes`)
+- [x] BLOB copy between parameters, files, progress, stopped writes, swap directory
+  (`Test.Blobs.pas`)
+- [ ] BLOB filters, NaN / infinity of `DECFLOAT`, time zones in a dataset
+- [x] options `qoStartTransaction`, `qoAutoCommit`, `qoTrimCharFields`, `qoNoForceIsNull`
+  (`Test.QueryFeatures.pas`)
+- [x] `Prepare`, `Plan`, `ExecWP`, `ExecWPS`, `ExecProcedure`, `ExecuteImmediate`, `CursorName`
+- [x] macros, conditions, `MainWhereClause`, `OrderClause`
+- [ ] `GroupByClause`, `FieldsClause`, `PlanClause`, several `WHERE` clauses
+- [x] batch to query, raw file, `OnBatching`, `OnBatchError`
+- [ ] delimited files
+- [x] execute events, `OnExecuteError`, `OnSQLFetch`
+- [x] `StatementTimeout` (`Test.Connection.pas`)
+- [ ] `daRetry`, `TransactionEnding` / `TransactionEnded`
+
+## TFIBStoredProc (`Test.StoredProc.pas`)
+- [x] SQL built from metadata, input and output parameters, deferred build
+- [x] `GetParamDefValue`, procedure exception, quoted names
+
+## TFIBDataSet (`Test.DataSet.pas`)
+- [x] open, insert, edit, delete, `Locate`
+- [x] fetching, `RecordCount`, bookmarks, `UniDirectional` (`Test.DataSetFeatures.pas`)
+- [ ] limited cache
+- [x] refresh methods and options, generated SQL, generators
+- [x] `AutoCommit`, separate update transaction, end of transaction behaviour
+- [x] cached updates, `poProtectedEdit` locking
+- [ ] update objects, `OnUpdateRecord`, `OnUpdateError`
+- [x] master-detail
+- [x] sort, filter, extended locate
+- [x] save / load, `Cache...` methods
+- [ ] field classes, array fields
+
+## Elsewhere, also on the client library (later)
+`TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
+
+## Client library calls without a test (static analysis, 2026-12-03)
+Found by reading which methods call `IFIBClientLibrary` and what the tests use; not measured at run time.
+- `TFIBServices`: `isc_service_attach` / `detach` / `query` / `start` (postponed)
+- `TFIBEventAlerter`: `isc_event_block`, `isc_que_events`, `isc_event_counts`, `isc_cancel_events`,
+  `isc_free` (postponed)
+Tests written for the rest of the list (`Test.Connection.pas`, `Test.Blobs.pas`). Left over:
+- `isc_database_info` oldest snapshot: `TFIBDatabase.GetOldestSnapshot` is private and has no
+  property, nothing calls it
+- `ReadBlob` of a BLOB column when `NeedUTFEncodeDDL` (old servers only)
+- master-detail takes a binary BLOB only: a text BLOB (`ftMemo`) of the master has no branch in
+  `SetParamsFromMaster` (read from the source, not tested)
