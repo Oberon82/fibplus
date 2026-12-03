@@ -58,6 +58,7 @@
         <DCCReference Include="Test.Connection.pas"/>
         <DCCReference Include="Test.Blobs.pas"/>
         <DCCReference Include="Test.ErrorHandler.pas"/>
+        <DCCReference Include="Test.Params.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

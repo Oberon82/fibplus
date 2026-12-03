@@ -27,7 +27,8 @@ uses
   Test.DataSetFeatures in 'Test.DataSetFeatures.pas',
   Test.Connection in 'Test.Connection.pas',
   Test.Blobs in 'Test.Blobs.pas',
-  Test.ErrorHandler in 'Test.ErrorHandler.pas';
+  Test.ErrorHandler in 'Test.ErrorHandler.pas',
+  Test.Params in 'Test.Params.pas';
 
 procedure RunConsole;
 var

@@ -8,6 +8,8 @@ Status: [x] written, [ ] to do. "Written" does not mean passed.
 ## Known behaviour which fails a test
 - `TFIBQuery` returns a `CHAR(10)` value padded to its byte length, 40 characters with a UTF8
   connection (`CharKeepsDeclaredLength`). Left unchanged: applications may rely on it.
+- a `config` value over 255 bytes is refused with "maximum size 255 bytes", although the DPB is
+  written in version 2 (`LongConfigValueIsSent`). Probably a limit of Firebird, not proven.
 
 ## Library errors found by these tests (2026-12-03)
 The tests need these fixes in the library; without them they fail.
@@ -20,6 +22,8 @@ The tests need these fixes in the library; without them they fail.
   address 0 (`StoppedFileLoadStoresNoPartialBlob`, `StoppedFieldWriteStoresNoPartialBlob`)
 - a master-detail link did not reopen the detail when a BLOB parameter changed
   (`MasterDetailByBlobParam`)
+- a parameter was found by the start of its name: `shutdown` read `shutdown_delay`
+  (`ParamLookupMatchesWholeName`)
 
 ## Status vector (`Test.StatusVector.pas`)
 The status vector will be wrapped too: errors and warnings must keep reaching the user unchanged.
@@ -27,6 +31,11 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [x] raw `StatusVectorArray`, `CheckStatusVector`, per thread, `OnWarning`
 - [x] `TFIBErrorHandler`, lost connection errors, statement timeout (`Test.ErrorHandler.pas`)
 - [ ] `TFIBErrorHandler`: `keSecurity`, `ErrorLexems`; `OnExecuteError` with a status vector
+
+## Database and transaction parameters (`Test.Params.pas`)
+- [x] `DBParams`, `ConnectParams`, `BeforeConnect`, `CreateDatabase`: asked back from the server
+- [x] `TRParams`, `TPBMode`, table reservation, parameters per database: asked back from the server
+- [ ] `lc_messages`, `num_buffers`, `force_write` and the other maintenance items
 
 ## TFIBTransaction (`Test.Transaction.pas`)
 - [x] start / commit / rollback, state errors
@@ -40,7 +49,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 
 ## TFIBDatabase (`Test.Database.pas`)
 - [x] open, close, wrong password
-- [ ] create / drop, `ConnectParams`, `DBParams`, character sets, SQL dialect
+- [x] `ConnectParams`, `DBParams`, character sets (`Test.Params.pas`)
+- [ ] create / drop, SQL dialect
 - [ ] `Execute`, `QueryValue(s)`, `Gen_Id`
 - [x] information (`Test.DatabaseInfo.pas`): server and database info, statistics, transaction
   lists, `GetTableNames`, `GetFieldNames`, context variables, `GetServerTime`, `Capabilities`
