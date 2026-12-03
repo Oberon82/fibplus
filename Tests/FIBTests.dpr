@@ -28,7 +28,10 @@ uses
   Test.Connection in 'Test.Connection.pas',
   Test.Blobs in 'Test.Blobs.pas',
   Test.ErrorHandler in 'Test.ErrorHandler.pas',
-  Test.Params in 'Test.Params.pas';
+  Test.Params in 'Test.Params.pas',
+  Test.Arrays in 'Test.Arrays.pas',
+  Test.SharedHandle in 'Test.SharedHandle.pas',
+  Test.ErrorPaths in 'Test.ErrorPaths.pas';
 
 procedure RunConsole;
 var

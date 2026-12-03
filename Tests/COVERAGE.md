@@ -11,6 +11,14 @@ Status: [x] written, [ ] to do. "Written" does not mean passed.
 - a `config` value over 255 bytes is refused with "maximum size 255 bytes", although the DPB is
   written in version 2 (`LongConfigValueIsSent`). Probably a limit of Firebird, not proven.
 
+## Open library errors, their tests fail (2026-12-03)
+- `QueryValueAsStr` converts to the system code page and loses other characters
+  (`QueryValueAsStrKeepsUnicodeText`)
+- a `CHAR` array element longer than declared, but within its bytes, is written without an
+  error and cannot be read by SQL afterwards (`CharElementOverDeclaredLengthRaises`)
+- `OnUpdateRecord` with `uaSkip` leaves the record pending, but `UpdatesPending` is False
+  (`UpdateRecordSkipKeepsPending`)
+
 ## Library errors found by these tests (2026-12-03)
 The tests need these fixes in the library; without them they fail.
 - `AsBcd` of a parameter rejected 39 digit INT128 values (`*TypeTests.*.int128`)
@@ -37,6 +45,12 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [x] `TRParams`, `TPBMode`, table reservation, parameters per database: asked back from the server
 - [ ] `lc_messages`, `num_buffers`, `force_write` and the other maintenance items
 
+## Arrays, shared handles, error events
+- [x] array columns through parameters, fields, dataset and `TFIBArray` (`Test.Arrays.pas`)
+- [x] shared database and transaction `Handle` (`Test.SharedHandle.pas`)
+- [x] error and update events of datasets and queries (`Test.ErrorPaths.pas`)
+- [ ] `OnEditError`, update objects, `daRetry` of `OnDeleteError`
+
 ## TFIBTransaction (`Test.Transaction.pas`)
 - [x] start / commit / rollback, state errors
 - [x] retaining operations
@@ -57,7 +71,7 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [x] garbage collection counts and write-ahead log values (only form and no failure),
   `Session` timeouts, cancel operation, lost and dropped connection (`Test.Connection.pas`)
 - [ ] connection and transaction events, `OnWarning`
-- [ ] shared `Handle`, restore connect timer
+- [ ] restore connect timer
 - [ ] `ShutDown` / `Online`, blob filters, `LibraryName`
 
 ## TFIBQuery (`Test.Query.pas`)
@@ -76,7 +90,7 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [ ] delimited files
 - [x] execute events, `OnExecuteError`, `OnSQLFetch`
 - [x] `StatementTimeout` (`Test.Connection.pas`)
-- [ ] `daRetry`, `TransactionEnding` / `TransactionEnded`
+- [x] `daRetry`, `TransactionEnding` / `TransactionEnded` (`Test.ErrorPaths.pas`)
 
 ## TFIBStoredProc (`Test.StoredProc.pas`)
 - [x] SQL built from metadata, input and output parameters, deferred build
@@ -89,11 +103,13 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [x] refresh methods and options, generated SQL, generators
 - [x] `AutoCommit`, separate update transaction, end of transaction behaviour
 - [x] cached updates, `poProtectedEdit` locking
-- [ ] update objects, `OnUpdateRecord`, `OnUpdateError`
+- [x] `OnUpdateRecord`, `OnUpdateError` (`Test.ErrorPaths.pas`)
+- [ ] update objects
 - [x] master-detail
 - [x] sort, filter, extended locate
 - [x] save / load, `Cache...` methods
-- [ ] field classes, array fields
+- [x] array fields
+- [ ] field classes
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
