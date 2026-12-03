@@ -11,16 +11,14 @@ Status: [x] written, [ ] to do. "Written" does not mean passed.
 - a `config` value over 255 bytes is refused with "maximum size 255 bytes", although the DPB is
   written in version 2 (`LongConfigValueIsSent`). Probably a limit of Firebird, not proven.
 
-## Open library errors, their tests fail (2026-12-03)
-- `QueryValueAsStr` converts to the system code page and loses other characters
-  (`QueryValueAsStrKeepsUnicodeText`)
-- a `CHAR` array element longer than declared, but within its bytes, is written without an
-  error and cannot be read by SQL afterwards (`CharElementOverDeclaredLengthRaises`)
-- `OnUpdateRecord` with `uaSkip` leaves the record pending, but `UpdatesPending` is False
-  (`UpdateRecordSkipKeepsPending`)
-
 ## Library errors found by these tests (2026-12-03)
 The tests need these fixes in the library; without them they fail.
+- `QueryValueAsStr` converted to the system code page and lost other characters
+  (`QueryValueAsStrKeepsUnicodeText`)
+- a `CHAR` array element longer than declared, but within its bytes, was written without an
+  error and could not be read by SQL afterwards (`CharElementOverDeclaredLengthRaises`)
+- `OnUpdateRecord` with `uaSkip` left the record pending, but `UpdatesPending` was False
+  (`UpdateRecordSkipKeepsPending`)
 - `AsBcd` of a parameter rejected 39 digit INT128 values (`*TypeTests.*.int128`)
 - a dataset value which starts with byte 0 was posted as NULL (`*DataSet*.char_octets`,
   `varbinary`)
