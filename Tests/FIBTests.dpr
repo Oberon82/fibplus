@@ -39,7 +39,8 @@ uses
   Test.ScenarioTwoUsers in 'Test.ScenarioTwoUsers.pas',
   Test.ScenarioReport in 'Test.ScenarioReport.pas',
   Test.ScenarioImport in 'Test.ScenarioImport.pas',
-  Test.ScenarioLarge in 'Test.ScenarioLarge.pas';
+  Test.ScenarioLarge in 'Test.ScenarioLarge.pas',
+  Test.ScenarioThreads in 'Test.ScenarioThreads.pas';
 
 procedure RunConsole;
 var

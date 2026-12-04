@@ -135,6 +135,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   delimited batch files, cached updates with and without `EXECUTE BLOCK` (`Test.ScenarioImport.pas`)
 - [x] large dataset of 100000 rows: fetch on demand, `Locate`, bookmarks, sort and filter on the
   client, `cmkLimitedBufferSize` (`Test.ScenarioLarge.pas`)
+- [x] threads, each with its own connection: connect and disconnect, query cache, errors and the
+  error handler, metadata caches, SQL parsing, BLOBs, cancel (`Test.ScenarioThreads.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
