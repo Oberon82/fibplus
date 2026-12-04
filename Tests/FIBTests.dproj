@@ -67,6 +67,7 @@
         <DCCReference Include="Test.DatabaseMethods.pas"/>
         <DCCReference Include="Test.LeakMonitor.pas"/>
         <DCCReference Include="Test.ScenarioOrders.pas"/>
+        <DCCReference Include="Test.ScenarioTwoUsers.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

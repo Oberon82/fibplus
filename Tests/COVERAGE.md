@@ -127,6 +127,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 ## Realistic scenarios
 - [x] order with lines: master-detail, generators, cached updates, `TFIBDatabase.ApplyUpdates`,
   failed save and retry or discard (`Test.ScenarioOrders.pas`)
+- [x] two users on one row: wait, nowait and snapshot conflicts, stale and deleted rows,
+  `poProtectedEdit` locking through commit, rollback and `AutoCommit` (`Test.ScenarioTwoUsers.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
