@@ -30,6 +30,8 @@ The tests need these fixes in the library; without them they fail.
 - `AsBcd` of a parameter rejected 39 digit INT128 values (`*TypeTests.*.int128`)
 - a dataset value which starts with byte 0 was posted as NULL (`*DataSet*.char_octets`,
   `varbinary`)
+- after `ApplyUpdatesToDatabase` the rows were pending but `UpdatesPending` was False, so
+  `CancelUpdates` after a failed `TFIBDatabase.ApplyUpdates` did nothing (`DiscardAfterFailedSave`)
 - a database created again under the name of a dropped one got its metadata
   (`RecreatedDatabaseHasNewPrimaryKey`, `RecreatedDatabaseHasNewProcedure`)
 - `DropDatabase` kept statement handles (`PreparedQueryAfterRecreate`)
@@ -121,6 +123,10 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
 - [x] save / load, `Cache...` methods
 - [x] array fields
 - [ ] field classes
+
+## Realistic scenarios
+- [x] order with lines: master-detail, generators, cached updates, `TFIBDatabase.ApplyUpdates`,
+  failed save and retry or discard (`Test.ScenarioOrders.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.

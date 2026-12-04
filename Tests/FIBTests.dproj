@@ -6,7 +6,7 @@
         <MainSource>FIBTests.dpr</MainSource>
         <Base>True</Base>
         <Config Condition="'$(Config)'==''">Base</Config>
-        <Platform Condition="'$(Platform)'==''">Win64</Platform>
+        <Platform Condition="'$(Platform)'==''">Win32</Platform>
         <AppType>Console</AppType>
         <TargetedPlatforms>3</TargetedPlatforms>
         <ProjectName Condition="'$(ProjectName)'==''">FIBTests</ProjectName>
@@ -66,6 +66,7 @@
         <DCCReference Include="Test.Fb4Types.pas"/>
         <DCCReference Include="Test.DatabaseMethods.pas"/>
         <DCCReference Include="Test.LeakMonitor.pas"/>
+        <DCCReference Include="Test.ScenarioOrders.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

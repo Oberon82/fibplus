@@ -34,7 +34,8 @@ uses
   Test.ErrorPaths in 'Test.ErrorPaths.pas',
   Test.Fb4Types in 'Test.Fb4Types.pas',
   Test.DatabaseMethods in 'Test.DatabaseMethods.pas',
-  Test.LeakMonitor in 'Test.LeakMonitor.pas';
+  Test.LeakMonitor in 'Test.LeakMonitor.pas',
+  Test.ScenarioOrders in 'Test.ScenarioOrders.pas';
 
 procedure RunConsole;
 var
