@@ -133,6 +133,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   BLOB read later, a writing thread, `psAskRecordCount` (`Test.ScenarioReport.pas`)
 - [x] large import: a prepared INSERT with commits on the way, refused rows, savepoints, raw and
   delimited batch files, cached updates with and without `EXECUTE BLOCK` (`Test.ScenarioImport.pas`)
+- [x] large dataset of 100000 rows: fetch on demand, `Locate`, bookmarks, sort and filter on the
+  client, `cmkLimitedBufferSize` (`Test.ScenarioLarge.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.

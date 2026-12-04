@@ -70,6 +70,7 @@
         <DCCReference Include="Test.ScenarioTwoUsers.pas"/>
         <DCCReference Include="Test.ScenarioReport.pas"/>
         <DCCReference Include="Test.ScenarioImport.pas"/>
+        <DCCReference Include="Test.ScenarioLarge.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
