@@ -36,7 +36,8 @@ uses
   Test.DatabaseMethods in 'Test.DatabaseMethods.pas',
   Test.LeakMonitor in 'Test.LeakMonitor.pas',
   Test.ScenarioOrders in 'Test.ScenarioOrders.pas',
-  Test.ScenarioTwoUsers in 'Test.ScenarioTwoUsers.pas';
+  Test.ScenarioTwoUsers in 'Test.ScenarioTwoUsers.pas',
+  Test.ScenarioReport in 'Test.ScenarioReport.pas';
 
 procedure RunConsole;
 var
