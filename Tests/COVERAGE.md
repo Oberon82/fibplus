@@ -131,6 +131,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   `poProtectedEdit` locking through commit, rollback and `AutoCommit` (`Test.ScenarioTwoUsers.pas`)
 - [x] report while others write: snapshot and read consistency, master-detail, retaining,
   BLOB read later, a writing thread, `psAskRecordCount` (`Test.ScenarioReport.pas`)
+- [x] large import: a prepared INSERT with commits on the way, refused rows, savepoints, raw and
+  delimited batch files, cached updates with and without `EXECUTE BLOCK` (`Test.ScenarioImport.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.

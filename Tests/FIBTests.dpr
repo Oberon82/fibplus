@@ -37,7 +37,8 @@ uses
   Test.LeakMonitor in 'Test.LeakMonitor.pas',
   Test.ScenarioOrders in 'Test.ScenarioOrders.pas',
   Test.ScenarioTwoUsers in 'Test.ScenarioTwoUsers.pas',
-  Test.ScenarioReport in 'Test.ScenarioReport.pas';
+  Test.ScenarioReport in 'Test.ScenarioReport.pas',
+  Test.ScenarioImport in 'Test.ScenarioImport.pas';
 
 procedure RunConsole;
 var
