@@ -137,6 +137,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   client, `cmkLimitedBufferSize` (`Test.ScenarioLarge.pas`)
 - [x] threads, each with its own connection: connect and disconnect, query cache, errors and the
   error handler, metadata caches, SQL parsing, BLOBs, cancel (`Test.ScenarioThreads.pas`)
+- [x] Latvian letters with `UTF8` and `WIN1257` columns and connection: data, SQL text, names,
+  error messages, search, filter and sort on the client, batch files (`Test.ScenarioLatvian.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
