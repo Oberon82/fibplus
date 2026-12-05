@@ -22,7 +22,7 @@ interface
 uses
   SysUtils, Classes, ibase, IB_Intf, ib_externals, DB, FIB, FIBDatabase,
   StdFuncs,
-  FIBPlatforms, Variants;
+  FIBPlatforms, Variants, FIBApi;
 
 {$IFDEF SUPPORT_ARRAY_FIELD}
 type
@@ -70,8 +70,8 @@ type
     procedure ConversionError(const Value: Variant);
     procedure CheckCharCount(const Text: string);
     function ReadSlice(ID: PISC_QUAD; const SDL: AnsiString; Buffer: PAnsiChar;
-      BufferSize: Integer; DBHandle: PISC_DB_HANDLE;
-      TRHandle: PISC_TR_HANDLE): Integer;
+      BufferSize: Integer; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction): Integer;
     procedure CheckStatus(Success: Boolean);
     function GetDimensionCount: Integer;
     function GetDimension(Index: Integer): TISC_ARRAY_BOUND;
@@ -82,9 +82,15 @@ type
     // Read for this column on the current connection
     function Matches(Database: TFIBDatabase; const ATableName, AFieldName: string): Boolean;
     // for FIBQuery: the array with the ID in ArrayID
-    function GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;
-    function GetElement(ArrayID: TFIBDataBuffer; const Indexes: array of Integer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;
-    procedure SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE);
+    function GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant; overload;
+    function GetArrayValues(ArrayID: TFIBDataBuffer; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction): Variant; overload;
+    function GetElement(ArrayID: TFIBDataBuffer; const Indexes: array of Integer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant; overload;
+    function GetElement(ArrayID: TFIBDataBuffer; const Indexes: array of Integer; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction): Variant; overload;
+    procedure SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE); overload;
+    procedure SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction); overload;
     // Whole array in a buffer of ArraySize bytes, with the layout of the slice calls
     procedure InitBuffer(Buffer: PAnsiChar);
     function BufferToVariant(Buffer: PAnsiChar): Variant;
@@ -94,9 +100,13 @@ type
     function GetBufferElement(Buffer: PAnsiChar; const Indexes: array of Integer): Variant;
     procedure SetBufferElement(Buffer: PAnsiChar; const Indexes: array of Integer; const Value: Variant);
     // Reads the array with ID into Buffer, returns 0 for a NULL array
-    function GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Integer;
+    function GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Integer; overload;
+    function GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction): Integer; overload;
     // Writes Buffer as a new array, ID gets its (temporary) ID
-    procedure PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE);
+    procedure PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE); overload;
+    procedure PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; const Attachment: IFIBApiAttachment;
+      const Transaction: IFIBApiTransaction); overload;
 
     property ArrayType: TFieldType read FArrayType;
     property Database: TFIBDatabase read FDatabase;
@@ -120,7 +130,7 @@ implementation
 
 {$IFDEF SUPPORT_ARRAY_FIELD}
 uses
-  StrUtil, Math, FMTBcd, FIBTypes, FIBQuery, FIBCharSets, FIBApiLegacy;
+  StrUtil, Math, FMTBcd, FIBTypes, FIBQuery, FIBCharSets;
 
 const
   // ISC_DATE 0 (1858-11-17) as TTimeStamp.Date
@@ -811,39 +821,40 @@ end;
 
 // Returns the length read, 0 for a NULL array
 function TFIBArray.ReadSlice(ID: PISC_QUAD; const SDL: AnsiString;
-  Buffer: PAnsiChar; BufferSize: Integer; DBHandle: PISC_DB_HANDLE;
-  TRHandle: PISC_TR_HANDLE): Integer;
+  Buffer: PAnsiChar; BufferSize: Integer; const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction): Integer;
 var
   ReturnLength: Integer;
 begin
-  CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).GetSlice(
-    FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), ID^, SDL, Buffer, BufferSize, ReturnLength));
+  CheckStatus(Attachment.GetSlice(Transaction, ID^, SDL, Buffer, BufferSize, ReturnLength));
   Result := ReturnLength;
 end;
 
-function TFIBArray.GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Integer;
+function TFIBArray.GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction): Integer;
 begin
-  Result := ReadSlice(ID, FArraySDL, Buffer, ArraySize, DBHandle, TRHandle);
+  Result := ReadSlice(ID, FArraySDL, Buffer, ArraySize, Attachment, Transaction);
 end;
 
-procedure TFIBArray.PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE);
+procedure TFIBArray.PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction);
 begin
   // A new array: put_slice on a stored ID reuses the array the transaction loaded before
   // for that ID (Firebird keeps it until the transaction ends)
   ID.gds_quad_high := 0;
   ID.gds_quad_low := 0;
-  CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).PutSlice(
-    FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), ID, FArraySDL, Buffer, ArraySize));
+  CheckStatus(Attachment.PutSlice(Transaction, ID, FArraySDL, Buffer, ArraySize));
 end;
 
-function TFIBArray.GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;
+function TFIBArray.GetArrayValues(ArrayID: TFIBDataBuffer; const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction): Variant;
 var
   Buffer: TFIBDataBuffer;
 begin
   Buffer := nil;
   FIBAlloc(Buffer, 0, ArraySize + 1);
   try
-    if GetSlice(PISC_QUAD(ArrayID), PAnsiChar(Buffer), DBHandle, TRHandle) = 0 then
+    if GetSlice(PISC_QUAD(ArrayID), PAnsiChar(Buffer), Attachment, Transaction) = 0 then
       Result := Null
     else
       Result := BufferToVariant(PAnsiChar(Buffer));
@@ -853,8 +864,8 @@ begin
 end;
 
 function TFIBArray.GetElement(ArrayID: TFIBDataBuffer;
-  const Indexes: array of Integer; DBHandle: PISC_DB_HANDLE;
-  TRHandle: PISC_TR_HANDLE): Variant;
+  const Indexes: array of Integer; const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction): Variant;
 var
   SDL: AnsiString;
   Buffer: TFIBDataBuffer;
@@ -863,7 +874,7 @@ begin
   Buffer := nil;
   FIBAlloc(Buffer, 0, ElementSize + 1);
   try
-    if ReadSlice(PISC_QUAD(ArrayID), SDL, PAnsiChar(Buffer), ElementSize, DBHandle, TRHandle) = 0 then
+    if ReadSlice(PISC_QUAD(ArrayID), SDL, PAnsiChar(Buffer), ElementSize, Attachment, Transaction) = 0 then
       Result := Null
     else
       Result := ReadElement(PAnsiChar(Buffer));
@@ -872,7 +883,9 @@ begin
   end;
 end;
 
-procedure TFIBArray.SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE);
+procedure TFIBArray.SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer;
+  const Attachment: IFIBApiAttachment;
+  const Transaction: IFIBApiTransaction);
 var
   Buffer: TFIBDataBuffer;
 begin
@@ -880,10 +893,43 @@ begin
   FIBAlloc(Buffer, 0, ArraySize + 1);
   try
     VariantToBuffer(Value, PAnsiChar(Buffer));
-    PutSlice(PAnsiChar(Buffer), PISC_QUAD(ArrayID)^, DBHandle, TRHandle);
+    PutSlice(PAnsiChar(Buffer), PISC_QUAD(ArrayID)^, Attachment, Transaction);
   finally
     FIBAlloc(Buffer, 0, 0);
   end;
+end;
+
+function TFIBArray.GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;
+begin
+  Result := GetArrayValues(ArrayID, FDatabase.NewApiAttachment(DBHandle),
+    FDatabase.NewApiTransaction(TRHandle));
+end;
+
+function TFIBArray.GetElement(ArrayID: TFIBDataBuffer; const Indexes: array of Integer;
+  DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;
+begin
+  Result := GetElement(ArrayID, Indexes, FDatabase.NewApiAttachment(DBHandle),
+    FDatabase.NewApiTransaction(TRHandle));
+end;
+
+procedure TFIBArray.SetArrayValue(const Value: Variant; var ArrayID: TFIBDataBuffer;
+  DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE);
+begin
+  SetArrayValue(Value, ArrayID, FDatabase.NewApiAttachment(DBHandle),
+    FDatabase.NewApiTransaction(TRHandle));
+end;
+
+function TFIBArray.GetSlice(ID: PISC_QUAD; Buffer: PAnsiChar; DBHandle: PISC_DB_HANDLE;
+  TRHandle: PISC_TR_HANDLE): Integer;
+begin
+  Result := GetSlice(ID, Buffer, FDatabase.NewApiAttachment(DBHandle),
+    FDatabase.NewApiTransaction(TRHandle));
+end;
+
+procedure TFIBArray.PutSlice(Buffer: PAnsiChar; var ID: TISC_QUAD; DBHandle: PISC_DB_HANDLE;
+  TRHandle: PISC_TR_HANDLE);
+begin
+  PutSlice(Buffer, ID, FDatabase.NewApiAttachment(DBHandle), FDatabase.NewApiTransaction(TRHandle));
 end;
 {$ENDIF}
 

@@ -22,7 +22,7 @@ interface
 uses
   SysUtils, SyncObjs, Classes, DB, ibase, IB_Intf, IB_Externals,
   FIBProps, IBBlobFilter, FIB, FIBEventLists, StdFuncs,
-  FIBInterfaces, FIBPlatforms, Variants
+  FIBInterfaces, FIBPlatforms, Variants, FIBApi
 {$IFDEF C23}
   , System.UITypes
 {$ENDIF}
@@ -167,6 +167,9 @@ type
     FLibraryName: string;
     FUseBlrToTextFilter: Boolean;
     FClientLibLoaded: Boolean;
+    // the client API over FClientLibrary: created with it, as threads share them
+    FApi: IFIBApi;
+    FApiAttachment: IFIBApiAttachment;
     FBlobSwapSupport: TFIBBlobSwapSupport;
     FBeforeSaveBlobToSwap: TFIBBeforeSaveBlobToSwapEvent;
     FAfterSaveBlobToSwap: TFIBAfterSaveLoadBlobSwapEvent;
@@ -220,6 +223,7 @@ type
     function StoredLibraryName64: Boolean;
 {$ENDIF}
     procedure LoadLibrary;
+    procedure CreateApi;
     procedure SetBlobSwapSupport(const Value: TFIBBlobSwapSupport);
     procedure SetSQLLogger(const Value: IFIBSQLLogger);
     procedure SetSQLStatMaker(const Value: IFIBSQLStatisticsMaker);
@@ -703,6 +707,15 @@ type
     function EasyFormatsStr: Boolean;
     property StoreConnected: Boolean read GetStoreConnected;
     property ClientLibrary: IFIBClientLibrary read FClientLibrary implements IFIBClientLibrary;
+
+    // The client API of the database, nil until the client library is loaded. These and the
+    // New functions are the only places which choose the implementation
+    property Api: IFIBApi read FApi;
+    property ApiAttachment: IFIBApiAttachment read FApiAttachment;
+    // Over a handle which the caller keeps
+    function NewApiAttachment(HandlePtr: PISC_DB_HANDLE): IFIBApiAttachment;
+    function NewApiTransaction(HandlePtr: PISC_TR_HANDLE): IFIBApiTransaction;
+    function NewApiStatement(HandlePtr: PISC_STMT_HANDLE): IFIBApiStatement;
     property SQLStatisticsMaker: IFIBSQLStatisticsMaker read FSQLStatMaker write SetSQLStatMaker;
 
   published
@@ -836,6 +849,9 @@ type
     FTPB: PAnsiChar; // Parameters to TR as passed to IB.
     FTPBLength: Short; // Length of parameter buffer
     FTPBCodePage: Word; // Code page of the names in FTPB
+    // over FHandle, for the client library of the main database
+    FApiTransaction: IFIBApiTransaction;
+    FApiLibrary: IFIBClientLibrary;
     FTimer: TFIBTimer; // Timer for timing out transactions.
     FTimeoutAction: TFIBTransactionAction; // Rollback or commit at end of timeout?
     FTRParams: TStrings; // Parameters to Transactions.
@@ -893,6 +909,8 @@ type
 
     function MainDatabase: TFIBDatabase;
     function FindDatabase(db: TFIBDatabase): Integer;
+    // The transaction in the client API; needs a database
+    function ApiTransaction: IFIBApiTransaction;
     procedure AddEvent(Event: TNotifyEvent; EventType: TFIBTransactionEventType);
     procedure RemoveEvent(Event: TNotifyEvent; EventType: TFIBTransactionEventType);
 
@@ -1001,6 +1019,10 @@ type
     destructor Destroy; override;
     procedure CheckDatabase; virtual;
     procedure CheckTransaction; virtual;
+    // As DBHandle and TRHandle: they check first, ApiTransaction starts the transaction
+    // when the component may
+    function ApiAttachment: IFIBApiAttachment;
+    function ApiTransaction: IFIBApiTransaction;
   public // properties
     OnDatabaseConnecting: TNotifyEvent;
     OnDatabaseConnected: TNotifyEvent;
@@ -1086,7 +1108,7 @@ uses
   RegUtils,
 {$ENDIF}
   FIBMiscellaneous, FIBDataInfo, FIBQuery, FIBDataSet, StrUtil, FIBCacheQueries,
-  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApi, FIBApiLegacy;
+  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApiLegacy;
 
 type
 {$IFNDEF NO_MONITOR}
@@ -1546,7 +1568,7 @@ end;
 
 procedure TFIBSession.Execute(const SQL: AnsiString);
 begin
-  FDatabase.Call(FIBApiCode(FIBLegacyAttachment(FDatabase.FClientLibrary, @FDatabase.FHandle)
+  FDatabase.Call(FIBApiCode(FDatabase.ApiAttachment
     .ExecuteImmediate(nil, SQL, Word(FDatabase.SQLDialect))), True);
 {$IFNDEF NO_MONITOR}
   if MonitoringEnabled then
@@ -1758,6 +1780,7 @@ begin
   FMemoSubtypes.Free;
   FCryptKeyCallback.Free;
   FClientLibrary := nil;
+  CreateApi;
   FCacheSchemaOptions.Free;
   inherited Destroy;
 end;
@@ -1770,6 +1793,7 @@ begin
       FLibraryName := LibName;
       FClientLibrary := nil;
       FClientLibLoaded := False;
+      CreateApi;
       // the DPB version depends on the client
       FDBParamsChanged := True;
     end;
@@ -1868,7 +1892,7 @@ begin
   if Warning = nil then
     Exit;
   // the caller that reported a warning consumes it: the enclosing Call does not report it again
-  FIBLegacyApi(Self).Status.ClearWarnings;
+  Api.Status.ClearWarnings;
   try
     FOnWarning(Sender, Warning);
   finally
@@ -2136,7 +2160,7 @@ begin
     AbandonServerHandles;
     // releases the client attachment, the status stays: no error handler
     if not FHandleIsShared then
-      FIBLegacyAttachment(FClientLibrary, @LostHandle).Abandon;
+      NewApiAttachment(@LostHandle).Abandon;
     FHandleIsShared := False;
   finally
     Exclude(FDatabaseRunState, drsInCloseLostConnect);
@@ -2455,7 +2479,7 @@ procedure TFIBDatabase.DropAttachment;
 begin
   // Abandon: the error being raised must stay in the status
   if not FHandleIsShared then
-    FIBLegacyAttachment(FClientLibrary, @FHandle).Abandon;
+    ApiAttachment.Abandon;
   FHandle := nil;
   FHandleIsShared := False;
   FCapabilities.Clear;
@@ -2562,7 +2586,7 @@ begin
   // The client reads the statement in the system code page: it has no utf8_filename
   Statement := 'CREATE DATABASE ' + EncodeParam('DBName', QuotedStr(FDBName), FIBCodePageSystem) + ' ' +
     EncodeParam('DBParams', DBParams.Text, FIBCodePageSystem);
-  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).ExecuteImmediate(
+  Call(FIBApiCode(ApiAttachment.ExecuteImmediate(
     nil, Statement, Word(SQLDialect))), True);
   ClearMetadataCaches(Self);
   FConnectionSerial := NextConnectionSerial;
@@ -2601,7 +2625,7 @@ begin
   // metadata lookups leave it active; ending it after the drop fails, there is no database
   if FInternalTransaction.Active then
     FInternalTransaction.Commit;
-  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).DropDatabase), True);
+  Call(FIBApiCode(ApiAttachment.DropDatabase), True);
   FHandle := nil;
   ClearMetadataCaches(Self);
   FCapabilities.Clear;
@@ -2850,7 +2874,7 @@ begin
     *)
 
     try
-      if (not HandleIsShared) and (Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).Detach),
+      if (not HandleIsShared) and (Call(FIBApiCode(ApiAttachment.Detach),
         not Force) > 0) and (not Force) then
         IBError(Self, Self)
       else
@@ -3158,7 +3182,7 @@ begin
       end;
     try
       // length 0: null terminated
-      isc_res := Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).Attach(
+      isc_res := Call(FIBApiCode(ApiAttachment.Attach(
         AttachName, FDPB, FDPBLength)), False);
     finally
       if UseCryptKey then
@@ -3308,6 +3332,35 @@ begin
       RemoveTransaction(i);
 end;
 
+procedure TFIBDatabase.CreateApi;
+begin
+  if FClientLibrary = nil then
+    begin
+      FApi := nil;
+      FApiAttachment := nil;
+    end
+  else
+    begin
+      FApi := FIBLegacyApi(FClientLibrary);
+      FApiAttachment := NewApiAttachment(@FHandle);
+    end;
+end;
+
+function TFIBDatabase.NewApiAttachment(HandlePtr: PISC_DB_HANDLE): IFIBApiAttachment;
+begin
+  Result := FIBLegacyAttachment(FClientLibrary, HandlePtr);
+end;
+
+function TFIBDatabase.NewApiTransaction(HandlePtr: PISC_TR_HANDLE): IFIBApiTransaction;
+begin
+  Result := FIBLegacyTransaction(FClientLibrary, HandlePtr);
+end;
+
+function TFIBDatabase.NewApiStatement(HandlePtr: PISC_STMT_HANDLE): IFIBApiStatement;
+begin
+  Result := FIBLegacyStatement(FClientLibrary, HandlePtr);
+end;
+
 procedure TFIBDatabase.LoadLibrary;
 begin
 {$IFDEF WIN64}
@@ -3318,6 +3371,7 @@ begin
     begin
       FClientLibrary := IB_Intf.GetClientLibrary(FLibraryName);
       FClientLibLoaded := Assigned(FClientLibrary);
+      CreateApi;
     end;
   if not FClientLibrary.LibraryLoaded then
     FClientLibrary.LoadIBLibrary
@@ -3495,7 +3549,7 @@ end;
 function TFIBDatabase.PingAttachment: ISC_STATUS;
 begin
   if Connected then
-    Result := FIBLegacyAttachment(FClientLibrary, @FHandle).Ping
+    Result := ApiAttachment.Ping
   else
     Result := 0;
 end;
@@ -3708,13 +3762,13 @@ end;
 procedure TFIBDatabase.EnableCancelOperations;
 begin
   CheckActive;
-  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_enable)), True);
+  Call(FIBApiCode(ApiAttachment.CancelOperation(fb_cancel_enable)), True);
 end;
 
 procedure TFIBDatabase.DisableCancelOperations;
 begin
   CheckActive;
-  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_disable)), True);
+  Call(FIBApiCode(ApiAttachment.CancelOperation(fb_cancel_disable)), True);
 end;
 
 function TFIBDatabase.CanCancelOperationFB21: Boolean;
@@ -3762,8 +3816,8 @@ begin
   CheckActive;
   // Busy is for the whole client library: nothing to cancel when another database runs the call
   if Busy then
-    if (Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_raise)),
-      False) > 0) and (FIBLegacyApi(FClientLibrary).Status.ErrorCode <> isc_nothing_to_cancel) then
+    if (Call(FIBApiCode(ApiAttachment.CancelOperation(fb_cancel_raise)),
+      False) > 0) and (Api.Status.ErrorCode <> isc_nothing_to_cancel) then
       IBError(Self, Self);
 end;
 
@@ -3822,17 +3876,17 @@ var
 begin
   SetLength(Items, 1);
   Items[0] := Byte(Item);
-  Result := FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).GetInfo(Items, Buffer, BufferSize));
+  Result := FIBApiCode(ApiAttachment.GetInfo(Items, Buffer, BufferSize));
 end;
 
 function TFIBDatabase.VaxInteger(Buffer: PAnsiChar; Length: Word): Long;
 begin
-  Result := FIBLegacyApi(FClientLibrary).VaxInteger(Buffer, Length);
+  Result := Api.VaxInteger(Buffer, Length);
 end;
 
 function TFIBDatabase.PortableInteger(Buffer: PAnsiChar; Length: Word): Int64;
 begin
-  Result := FIBLegacyApi(FClientLibrary).PortableInteger(Buffer, Length);
+  Result := Api.PortableInteger(Buffer, Length);
 end;
 
 // Database Info procedures -- Advanced stuff (translated from isc_database_info)
@@ -5202,11 +5256,6 @@ var
   Status: ISC_STATUS;
   S: string;
 
-  function ApiTransaction: IFIBApiTransaction;
-  begin
-    Result := FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle);
-  end;
-
   procedure CallEndEvents(List: TFIBCallbackList);
   var
     i: Integer;
@@ -5379,6 +5428,19 @@ end;
 function TFIBTransaction.GetInTransaction: Boolean;
 begin
   Result := (FHandle <> nil);
+end;
+
+function TFIBTransaction.ApiTransaction: IFIBApiTransaction;
+var
+  Db: TFIBDatabase;
+begin
+  Db := MainDatabase;
+  if (FApiTransaction = nil) or (Pointer(FApiLibrary) <> Pointer(Db.ClientLibrary)) then
+    begin
+      FApiTransaction := Db.NewApiTransaction(@FHandle);
+      FApiLibrary := Db.ClientLibrary;
+    end;
+  Result := FApiTransaction;
 end;
 
 function TFIBTransaction.FindDatabase(db: TFIBDatabase): Integer;
@@ -5620,7 +5682,7 @@ begin
   try
     for i := 0 to DatabaseCount - 1 do
       begin
-        Parts[i].Attachment := FIBLegacyAttachment(Databases[i].ClientLibrary, @(Databases[i].Handle));
+        Parts[i].Attachment := Databases[i].ApiAttachment;
         if (FDatabaseTRParams[i] = '') and (Databases[i].Capabilities.TPBCodePage = FTPBCodePage) then
           begin
             ReadConsistency := FReadConsistencyParams;
@@ -5669,7 +5731,7 @@ begin
         for i := Pred(FBeforeStartTransactionEvents.Count) downto 0 do
           FBeforeStartTransactionEvents.Event[i](Self);
 
-        if Call(FIBApiCode(FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle).Start(Parts)), False) > 0 then
+        if Call(FIBApiCode(ApiTransaction.Start(Parts)), False) > 0 then
           begin
             FHandle := nil;
             IBError(MainDatabase, Self);
@@ -5708,8 +5770,7 @@ var
 begin
   EnsureInTransaction;
   EncodedSQL := EncodeSQLText(SQLText, MainDatabase.Capabilities.CodePage);
-  Call(FIBApiCode(FIBLegacyAttachment(MainDatabase.ClientLibrary, @MainDatabase.Handle).ExecuteImmediate(
-    FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle), EncodedSQL,
+  Call(FIBApiCode(MainDatabase.ApiAttachment.ExecuteImmediate(ApiTransaction, EncodedSQL,
     Word(MainDatabase.SQLDialect))), True);
 end;
 
@@ -5792,7 +5853,7 @@ begin
 
   SetLength(tra_items, 1);
   tra_items[0] := isc_info_tra_id;
-  Call(FIBApiCode(FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle).GetInfo(
+  Call(FIBApiCode(ApiTransaction.GetInfo(
     tra_items, @tra_info[0], SizeOf(tra_info))), True);
   Result := PInteger(tra_info + 3)^;
   FTransactionID := Result
@@ -5886,6 +5947,18 @@ begin
     else
       FIBError(feTransactionNotAssigned, [nil]);
   FTransaction.EnsureInTransaction;
+end;
+
+function TFIBBase.ApiAttachment: IFIBApiAttachment;
+begin
+  CheckDatabase;
+  Result := FDatabase.ApiAttachment;
+end;
+
+function TFIBBase.ApiTransaction: IFIBApiTransaction;
+begin
+  CheckTransaction;
+  Result := FTransaction.ApiTransaction;
 end;
 
 function TFIBBase.GetDBHandle: PISC_DB_HANDLE;

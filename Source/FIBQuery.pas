@@ -760,7 +760,7 @@ implementation
 
 uses
   FIBMiscellaneous, StrUtil,
-  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets, FIBApiLegacy
+  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets
   // Added uses
 {$IFNDEF NO_MONITOR}
   , FIBSQLMonitor
@@ -892,9 +892,8 @@ begin
     if bSourceBlob then
     begin
       // read the blob
-      Source.FQuery.Call(FIBApiCode(FIBLegacyAttachment(Source.FQuery.Database.ClientLibrary,
-        Source.FQuery.DBHandle).OpenBlob(FIBLegacyTransaction(
-        Source.FQuery.Database.ClientLibrary, Source.FQuery.TRHandle),
+      Source.FQuery.Call(FIBApiCode(Source.FQuery.FBase.ApiAttachment.OpenBlob(
+        Source.FQuery.FBase.ApiTransaction,
         PISC_QUAD(Source.FXSQLVAR.sqldata)^, nil, SourceBlob)), True);
       with Source.FQuery, Source.FQuery.Database do
         try
@@ -914,8 +913,8 @@ begin
     if bDestBlob then
     begin
       // write the blob
-      FQuery.Call(FIBApiCode(FIBLegacyAttachment(FQuery.Database.ClientLibrary,
-        FQuery.DBHandle).CreateBlob(FIBLegacyTransaction(FQuery.Database.ClientLibrary, FQuery.TRHandle),
+      FQuery.Call(FIBApiCode(FQuery.FBase.ApiAttachment.CreateBlob(
+        FQuery.FBase.ApiTransaction,
         PISC_QUAD(FXSQLVAR.sqldata)^, nil, DestBlob)), True);
       try
         if (not bSourceBlob) // avoid conversation
@@ -1790,7 +1789,7 @@ begin
     Exit;
   end;
   CheckArrayType;
-  FArrayInfo.SetArrayValue(Value, FXSQLVAR^.sqldata, FQuery.DBHandle, FQuery.TRHandle);
+  FArrayInfo.SetArrayValue(Value, FXSQLVAR^.sqldata, FQuery.FBase.ApiAttachment, FQuery.FBase.ApiTransaction);
   AsQuad := PISC_QUAD(FXSQLVAR^.sqldata)^;
 end;
 
@@ -1808,7 +1807,7 @@ begin
   if IsNull then
     Result := NULL
   else
-    Result := FArrayInfo.GetArrayValues(FXSQLVAR^.sqldata, FQuery.DBHandle, FQuery.TRHandle);
+    Result := FArrayInfo.GetArrayValues(FXSQLVAR^.sqldata, FQuery.FBase.ApiAttachment, FQuery.FBase.ApiTransaction);
 end;
 
 function TFIBXSQLVAR.GetArrayElement(Indexes: array of Integer): Variant;
@@ -1817,7 +1816,7 @@ begin
   if IsNull then
     Result := NULL
   else
-    Result := FArrayInfo.GetElement(FXSQLVAR^.sqldata, Indexes, FQuery.DBHandle, FQuery.TRHandle);
+    Result := FArrayInfo.GetElement(FXSQLVAR^.sqldata, Indexes, FQuery.FBase.ApiAttachment, FQuery.FBase.ApiTransaction);
 end;
 
 function TFIBXSQLVAR.GetArraySize: Integer;
@@ -4323,8 +4322,8 @@ begin
   FreeHandle;
   FCallTime := FIBGetTickCount;
   try
-    Call(FIBApiCode(FIBLegacyAttachment(Database.ClientLibrary, @Database.Handle).ExecuteImmediate(
-      FIBLegacyTransaction(Database.ClientLibrary, @Transaction.Handle),
+    Call(FIBApiCode(Database.ApiAttachment.ExecuteImmediate(
+      Transaction.ApiTransaction,
       AnsiString(FPreparedSQL), Word(Database.SQLDialect), xSQLDA)), True);
   except
     on E: Exception do
@@ -4443,7 +4442,7 @@ begin
         SQLSelect, SQLSelectForUpdate:
           begin
             StartStatisticExec(FProcessedSQL);
-            Call(FIBApiCode(ApiStatement.Execute(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+            Call(FIBApiCode(ApiStatement.Execute(FBase.ApiTransaction,
               Word(Database.SQLDialect), xSQLDA)), True);
             EndStatisticExec(FProcessedSQL);
             FOpen := True;
@@ -4458,7 +4457,7 @@ begin
           begin
             StartStatisticExec(FProcessedSQL);
             fetch_res := Call(FIBApiCode(ApiStatement.ExecuteSingleton(
-              FIBLegacyTransaction(Database.ClientLibrary, TRHandle), Word(Database.SQLDialect),
+              FBase.ApiTransaction, Word(Database.SQLDialect),
               xSQLDA, FSQLRecord.FXSQLDA)), False);
             EndStatisticExec(FProcessedSQL);
             if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
@@ -4486,7 +4485,7 @@ begin
       else
         begin
           StartStatisticExec(FProcessedSQL);
-          Call(FIBApiCode(ApiStatement.Execute(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+          Call(FIBApiCode(ApiStatement.Execute(FBase.ApiTransaction,
             Word(Database.SQLDialect), xSQLDA)), True);
           EndStatisticExec(FProcessedSQL);
           if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
@@ -4873,7 +4872,7 @@ begin
     begin
       isc_res := Call(FIBApiCode(ApiStatement.Drop), False);
       if (StatusVector^ = 1) and (isc_res > 0) and
-        (FIBLegacyApi(Database.ClientLibrary).Status.ErrorCode <> isc_bad_stmt_handle) then
+        (Database.Api.Status.ErrorCode <> isc_bad_stmt_handle) then
         IBError(Database.ClientLibrary, Self);
       FEof := True;
     end;
@@ -4917,7 +4916,7 @@ end;
 function TFIBQuery.ApiStatement: IFIBApiStatement;
 begin
   if FApiStatement = nil then
-    FApiStatement := FIBLegacyStatement(Database.ClientLibrary, @FHandle);
+    FApiStatement := Database.NewApiStatement(@FHandle);
   Result := FApiStatement;
 end;
 
@@ -5005,7 +5004,7 @@ begin
   end
   else
     DescribeItem := isc_info_sql_bind;
-  Api := FIBLegacyApi(Database.ClientLibrary);
+  Api := Database.Api;
   StartIndex := 1;
   repeat
     RequestLength := 0;
@@ -5127,7 +5126,7 @@ begin
       Result := '';
       Exit;
     end;
-    Result_length := FIBLegacyApi(Database.ClientLibrary).VaxInteger(@Result_buffer[1], 2);
+    Result_length := Database.Api.VaxInteger(@Result_buffer[1], 2);
 
     Position := 3;
     while (Result_length > 0) and (Result_buffer[Position] in [#0, #10, #13, #9, ' ']) do
@@ -5170,7 +5169,7 @@ begin
   InfoBuffer := AllocMem(255);
   AllocAddr := InfoBuffer;
   try
-    Api := FIBLegacyApi(Database.ClientLibrary);
+    Api := Database.Api;
     FillChar(Result, SizeOf(Result), 0);
 
     if not RequestInfo(isc_info_sql_records, InfoBuffer, 255) then
@@ -5766,7 +5765,7 @@ begin
     FIBAlloc(buffer, 0, Par.FArrayInfo.ArraySize);
     try
       Par.FArrayInfo.VariantToBuffer(Par.FArrayValue, PAnsiChar(buffer));
-      Par.FArrayInfo.PutSlice(PAnsiChar(buffer), ID, DBHandle, TRHandle);
+      Par.FArrayInfo.PutSlice(PAnsiChar(buffer), ID, FBase.ApiAttachment, FBase.ApiTransaction);
     finally
       FIBAlloc(buffer, 0, 0);
     end;
@@ -5898,9 +5897,9 @@ begin
       if (not Transaction.InTransaction) then
         Transaction.StartTransaction;
       FApiStatement := nil;
-      Call(FIBApiCode(ApiStatement.Allocate(FIBLegacyAttachment(Database.ClientLibrary, DBHandle))), True);
+      Call(FIBApiCode(ApiStatement.Allocate(FBase.ApiAttachment)), True);
       FSQLRecord.Count := 1;
-      Call(FIBApiCode(ApiStatement.Prepare(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+      Call(FIBApiCode(ApiStatement.Prepare(FBase.ApiTransaction,
         FPreparedSQL, Word(Database.SQLDialect), FSQLRecord.FXSQLDA)), True);
 
       (* After preparing the statement, query the stmt type and possibly
@@ -5909,7 +5908,7 @@ begin
       Call(FIBApiCode(RequestInfo(isc_info_sql_stmt_type, @res_buffer, SizeOf(res_buffer))), True);
       if (res_buffer[0] <> AnsiChar(isc_info_sql_stmt_type)) then
         FIBError(feUnknownError, [nil]);
-      Api := FIBLegacyApi(Database.ClientLibrary);
+      Api := Database.Api;
       stmt_len := Short(Api.VaxInteger(@res_buffer[1], 2));
       FSQLType := TFIBSQLTypes(Api.VaxInteger(@res_buffer[3], stmt_len));
       if FSQLType = SQLSelectForUpdate then

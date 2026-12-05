@@ -65,6 +65,11 @@ type
     function GetUpdateTransaction: TFIBTransaction;
     function GetTRHandle: PISC_TR_HANDLE;
     function GetUpdateTRHandle: PISC_TR_HANDLE;
+    // The same for the client API
+    function ApiAttachment: IFIBApiAttachment;
+    function ApiTransaction: IFIBApiTransaction;
+    function ApiUpdateTransaction: IFIBApiTransaction;
+    function ApiTransactionOf(Transaction: TFIBTransaction): IFIBApiTransaction;
     procedure CheckHandles(ReadTransaction: Boolean = True);
     procedure SetBlobID(const Value: TISC_QUAD);
     procedure ReplaceBlobID(const Value: TISC_QUAD); virtual;
@@ -124,7 +129,6 @@ type
     function GetRecKeyValuesAsStr: string;
     // InternalSetCharSet, else the attachment charset
     function BlobCodePage: Word;
-    function ApiAttachment: IFIBApiAttachment;
     function GetHandle: TISC_BLOB_HANDLE;
   protected
     procedure Load(CallBack: TFIBBlobProgressEvent); override;
@@ -311,6 +315,9 @@ uses
 {$ENDIF}
     , Variants, FIBProps;
 
+function CanOpenBlob(const Attachment: IFIBApiAttachment; const Transaction: IFIBApiTransaction;
+  const BlobID: TISC_QUAD): Boolean; forward;
+
 function EqualQuads(const Value1, Value2: TISC_QUAD): Boolean;
 begin
   Result := (Value1.gds_quad_high = Value2.gds_quad_high) and (Value1.gds_quad_low = Value2.gds_quad_low)
@@ -350,7 +357,7 @@ begin
 
           if not Transaction.InTransaction then
             Transaction.StartTransaction;
-          FileIsValid := BlobExist(Database.ClientLibrary, Database.Handle, Transaction.Handle, tmpBlobId);
+          FileIsValid := CanOpenBlob(Database.ApiAttachment, Transaction.ApiTransaction, tmpBlobId);
         end;
       end;
     finally
@@ -473,8 +480,7 @@ begin
   if not Assigned(DB.ClientLibrary) then
     raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['GetBlobInfo']));
 
-  Success := FIBLegacyAttachment(DB.ClientLibrary, @DB.Handle).OpenBlob(
-    FIBLegacyTransaction(DB.ClientLibrary, @TR.Handle), blob_id, nil, Blob);
+  Success := DB.ApiAttachment.OpenBlob(TR.ApiTransaction, blob_id, nil, Blob);
   if Success then
     with Result do
     begin
@@ -655,17 +661,22 @@ begin
   end;
 end;
 
-function BlobExist(ClientLibrary: IFIBClientLibrary; DBHandle: TISC_DB_HANDLE; TRHandle: TISC_TR_HANDLE; blob_id: TISC_QUAD): Boolean;
+function CanOpenBlob(const Attachment: IFIBApiAttachment; const Transaction: IFIBApiTransaction;
+  const BlobID: TISC_QUAD): Boolean;
 var
   Blob: IFIBApiBlob;
 begin
-  if not Assigned(ClientLibrary) then
-    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['BlobExist']));
-  Result := FIBLegacyAttachment(ClientLibrary, @DBHandle).OpenBlob(
-    FIBLegacyTransaction(ClientLibrary, @TRHandle), blob_id, nil, Blob);
-
+  Result := Attachment.OpenBlob(Transaction, BlobID, nil, Blob);
   if Result then
     Blob.Close;
+end;
+
+function BlobExist(ClientLibrary: IFIBClientLibrary; DBHandle: TISC_DB_HANDLE; TRHandle: TISC_TR_HANDLE; blob_id: TISC_QUAD): Boolean;
+begin
+  if not Assigned(ClientLibrary) then
+    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['BlobExist']));
+  Result := CanOpenBlob(FIBLegacyAttachment(ClientLibrary, @DBHandle),
+    FIBLegacyTransaction(ClientLibrary, @TRHandle), blob_id);
 end;
 
 function FileToBlob(const FileName: string; Database: TFIBDatabase; Transaction: TFIBTransaction; cb: TFIBBlobProgressEvent): TISC_QUAD;
@@ -889,6 +900,30 @@ begin
     Result := nil;
 end;
 
+function TFIBFieldStream.ApiAttachment: IFIBApiAttachment;
+begin
+  Result := FDatabase.ApiAttachment;
+end;
+
+function TFIBFieldStream.ApiTransactionOf(Transaction: TFIBTransaction): IFIBApiTransaction;
+begin
+  // without a transaction the client reports the missing handle
+  if Assigned(Transaction) and (Transaction.MainDatabase <> nil) then
+    Result := Transaction.ApiTransaction
+  else
+    Result := FDatabase.NewApiTransaction(nil);
+end;
+
+function TFIBFieldStream.ApiTransaction: IFIBApiTransaction;
+begin
+  Result := ApiTransactionOf(FTransaction);
+end;
+
+function TFIBFieldStream.ApiUpdateTransaction: IFIBApiTransaction;
+begin
+  Result := ApiTransactionOf(UpdateTransaction);
+end;
+
 procedure TFIBFieldStream.CheckHandles(ReadTransaction: Boolean = True);
 begin
   if GetDBHandle = nil then
@@ -1082,11 +1117,6 @@ begin
   inherited Destroy;
 end;
 
-function TFIBBlobStream.ApiAttachment: IFIBApiAttachment;
-begin
-  Result := FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle);
-end;
-
 function TFIBBlobStream.GetHandle: TISC_BLOB_HANDLE;
 begin
   if FBlob <> nil then
@@ -1127,7 +1157,7 @@ var
   Filtered: Boolean;
   Blob: IFIBApiBlob;
 begin
-  Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, UpdateTRHandle),
+  Call(FIBApiCode(ApiAttachment.CreateBlob(ApiUpdateTransaction,
     FBlobID, nil, FBlob)), True);
   Blob := FBlob;
   Filtered := ExistBlobFilter(Database, FBlobSubType);
@@ -1236,7 +1266,7 @@ begin
     Move(blr_bpb, BPB[0], SizeOf(blr_bpb));
     BPB[3] := Byte(FBlobSubType);
   end;
-  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), FBlobID, BPB, FBlob)), True);
+  Call(FIBApiCode(ApiAttachment.OpenBlob(ApiTransaction, FBlobID, BPB, FBlob)), True);
   Blob := FBlob;
   try
     GetBlobInfo;
@@ -1555,7 +1585,7 @@ begin
   Stop := False;
   CheckReadable;
   CheckHandles;
-  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), FBlobID, nil, FBlob)), True);
+  Call(FIBApiCode(ApiAttachment.OpenBlob(ApiTransaction, FBlobID, nil, FBlob)), True);
   Blob := FBlob;
   try
     ReadBlobInfo(FDatabase.ClientLibrary, Blob,
@@ -1633,7 +1663,7 @@ begin
     SetSize(DefaultBlobSegmentSize);
     seg := DefaultBlobSegmentSize;
     try
-      Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, UpdateTRHandle),
+      Call(FIBApiCode(ApiAttachment.CreateBlob(ApiUpdateTransaction,
         FBlobID, nil, FBlob)), True);
       Blob := FBlob;
       CurPos := 0;
@@ -1672,7 +1702,7 @@ begin
   CheckReadable;
   CheckHandles;
   SetSize(FArrayInfo.ArraySize);
-  if FArrayInfo.GetSlice(@FBlobID, FBuffer, DBHandle, TRHandle) = 0 then
+  if FArrayInfo.GetSlice(@FBlobID, FBuffer, ApiAttachment, ApiTransaction) = 0 then
     SetSize(0);
 end;
 
@@ -1688,7 +1718,7 @@ begin
     FIBError(feArrayDataSize,
       [FArrayInfo.TableName, FArrayInfo.FieldName, FDataSize, FArrayInfo.ArraySize])
   else
-    FArrayInfo.PutSlice(FBuffer, FBlobID, DBHandle, UpdateTRHandle);
+    FArrayInfo.PutSlice(FBuffer, FBlobID, ApiAttachment, ApiUpdateTransaction);
 end;
 {$ENDIF}
 (*
