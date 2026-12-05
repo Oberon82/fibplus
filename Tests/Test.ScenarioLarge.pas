@@ -652,7 +652,7 @@ begin
   FData.Prior;
   Assert.AreEqual(49999, CurrentID);
   Ids := ServerIds('SELECT ID FROM BIG ORDER BY ID');
-  Assert.AreEqual(Rows - 1, Length(Ids));
+  Assert.AreEqual(Rows - 1, Integer(Length(Ids)));
   CheckAround(Ids, 49999, 300);
   CheckAround(Ids, 50001, 300);
 end;
