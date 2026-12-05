@@ -5,11 +5,14 @@
 {  Please see the file License.txt for full license information }
 {***************************************************************}
 
-// FIBApi over the OO API of Firebird 3 and later (Firebird.pas). So far the attachment with
-// its BLOBs and arrays, and the transaction; statements answer isc_wish_list.
+// FIBApi over the OO API of Firebird 3 and later (Firebird.pas).
 //
-// As the ISC implementation works on a handle which its owner keeps, the attachment and the
-// transaction work on a slot of the owner: it holds the interface, nil without one.
+// As the ISC implementation works on a handle which its owner keeps, the attachment, the
+// transaction and the statement work on a slot of the owner: it holds the interface, nil
+// without one.
+//
+// Parameters and rows stay in TFIBXSQLDA, as FIBPlus knows them. A message of the OO API is
+// made for them at each execute, with metadata which says what the XSQLDA says.
 //
 // The outcome of a call goes into the status vector of the calling thread, laid out as the
 // ISC API leaves it, so IFIBApi.Status of the legacy implementation and everything which
@@ -50,8 +53,8 @@ function FIBOOAttachment(const ClientLibrary: IFIBClientLibrary;
   Slot: PPointer): IFIBApiAttachment;
 function FIBOOTransaction(const ClientLibrary: IFIBClientLibrary;
   Slot: PPointer): IFIBApiTransaction;
-// Not implemented yet: every method fails
-function FIBOOStatement: IFIBApiStatement;
+function FIBOOStatement(const ClientLibrary: IFIBClientLibrary;
+  Slot: PPointer): IFIBApiStatement;
 
 implementation
 
@@ -150,14 +153,51 @@ type
     function Cancel: Boolean;
   end;
 
-  TFIBOOStatement = class(TInterfacedObject, IFIBApiStatement)
+  // The message of an XSQLDA: the metadata which describes it as the XSQLDA does, and a
+  // buffer laid out by that
+  TFIBOOMessage = class
+  private
+    FMetadata: IMessageMetadata;
+    FData: TBytes;
+    FOffsets, FNullOffsets: array of Cardinal;
   public
+    constructor Create(const Master: IMaster; const Status: IStatus; SQLDA: PXSQLDA);
+    destructor Destroy; override;
+    // the values of parameters into the buffer
+    procedure Load(SQLDA: PXSQLDA);
+    // the row of the buffer into its variables
+    procedure Store(SQLDA: PXSQLDA);
+    function Buffer: Pointer;
+    property Metadata: IMessageMetadata read FMetadata;
+  end;
+
+  TFIBOOStatement = class(TInterfacedObject, IFIBApiStatement)
+  private
+    FClientLibrary: IFIBClientLibrary;
+    FMaster: IMaster;
+    FSlot: PPointer;
+    FAttachment: IFIBOOAttachment;
+    // The open cursor and the message of its rows. The cursor has a reference of ours
+    // besides the one it came with: freeing the statement in the client takes that one
+    FCursor: IResultSet;
+    FRow: TFIBOOMessage;
+    function Statement: IStatement;
+    function Ready: Boolean;
+    function ReadyIn(const Transaction: IFIBApiTransaction; out Current: ITransaction): Boolean;
+    procedure ForgetCursor;
+    // The columns or the parameters of the prepared statement into SQLDA
+    procedure Describe(const Status: IStatus; Input: Boolean; SQLDA: PXSQLDA);
+    function DescribeCall(Input: Boolean; SQLDA: PXSQLDA): Boolean;
+  public
+    constructor Create(const ClientLibrary: IFIBClientLibrary; Slot: PPointer);
+    destructor Destroy; override;
     function Allocate(const Attachment: IFIBApiAttachment): Boolean;
     function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
       Dialect: Word; Output: PXSQLDA): Boolean;
     function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
     function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
-    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params: PXSQLDA): Boolean;
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
+      Params, Output: PXSQLDA): Boolean;
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
       Params, Output: PXSQLDA): Boolean;
     function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
@@ -354,9 +394,215 @@ begin
   Result := TFIBOOTransaction.Create(ClientLibrary, Slot);
 end;
 
-function FIBOOStatement: IFIBApiStatement;
+function FIBOOStatement(const ClientLibrary: IFIBClientLibrary;
+  Slot: PPointer): IFIBApiStatement;
 begin
-  Result := TFIBOOStatement.Create;
+  Result := TFIBOOStatement.Create(ClientLibrary, Slot);
+end;
+
+// Messages
+
+function VariableOf(SQLDA: PXSQLDA; Index: Integer): PXSQLVAR;
+begin
+  Result := @SQLDA^.sqlvar[0];
+  Inc(PByte(Result), Index * SizeOf(TXSQLVAR));
+end;
+
+// the bytes a value takes, of a VARCHAR only those it uses
+function DataLength(Item: PXSQLVAR; Data: Pointer): Integer;
+begin
+  Result := Word(Item^.sqllen);
+  if Item^.sqltype and not 1 = SQL_VARYING then
+  begin
+    if PWord(Data)^ < Result then
+      Result := PWord(Data)^;
+    Inc(Result, SizeOf(Word));
+  end;
+end;
+
+// nil for an XSQLDA without variables
+function NewMessage(const Master: IMaster; const Status: IStatus;
+  SQLDA: PXSQLDA): TFIBOOMessage;
+begin
+  if (SQLDA = nil) or (SQLDA^.sqld <= 0) then
+    Result := nil
+  else
+    Result := TFIBOOMessage.Create(Master, Status, SQLDA);
+end;
+
+function MetadataOf(Message: TFIBOOMessage): IMessageMetadata;
+begin
+  if Message = nil then
+    Result := nil
+  else
+    Result := Message.Metadata;
+end;
+
+function BufferOf(Message: TFIBOOMessage): Pointer;
+begin
+  if Message = nil then
+    Result := nil
+  else
+    Result := Message.Buffer;
+end;
+
+// The XSQLDA is read as the client reads it for isc_dsql_execute: the character set of a
+// text is its subtype, that of a text BLOB its scale
+constructor TFIBOOMessage.Create(const Master: IMaster; const Status: IStatus;
+  SQLDA: PXSQLDA);
+var
+  Builder: IMetadataBuilder;
+  Item: PXSQLVAR;
+  I, Count, Kind: Integer;
+begin
+  inherited Create;
+  Count := SQLDA^.sqld;
+  Builder := Master.getMetadataBuilder(Status, Count);
+  try
+    for I := 0 to Count - 1 do
+    begin
+      Item := VariableOf(SQLDA, I);
+      Kind := Item^.sqltype and not 1;
+      // the lowest bit says nullable, as in the XSQLDA
+      Builder.setType(Status, I, Item^.sqltype);
+      Builder.setLength(Status, I, Word(Item^.sqllen));
+      case Kind of
+        SQL_TEXT, SQL_VARYING:
+          Builder.setCharSet(Status, I, Word(Item^.sqlsubtype));
+        SQL_BLOB:
+          begin
+            Builder.setSubType(Status, I, Item^.sqlsubtype);
+            Builder.setCharSet(Status, I, Word(Item^.sqlscale));
+          end;
+      else
+        begin
+          Builder.setSubType(Status, I, Item^.sqlsubtype);
+          Builder.setScale(Status, I, Item^.sqlscale);
+        end;
+      end;
+    end;
+    FMetadata := Builder.getMetadata(Status);
+  finally
+    Builder.release();
+  end;
+  SetLength(FOffsets, Count);
+  SetLength(FNullOffsets, Count);
+  for I := 0 to Count - 1 do
+  begin
+    FOffsets[I] := FMetadata.getOffset(Status, I);
+    FNullOffsets[I] := FMetadata.getNullOffset(Status, I);
+  end;
+  SetLength(FData, FMetadata.getMessageLength(Status));
+end;
+
+destructor TFIBOOMessage.Destroy;
+begin
+  if FMetadata <> nil then
+    FMetadata.release();
+  inherited Destroy;
+end;
+
+function TFIBOOMessage.Buffer: Pointer;
+begin
+  Result := Pointer(FData);
+end;
+
+procedure TFIBOOMessage.Load(SQLDA: PXSQLDA);
+var
+  Item: PXSQLVAR;
+  I: Integer;
+  IsNull: Boolean;
+begin
+  for I := 0 to High(FOffsets) do
+  begin
+    Item := VariableOf(SQLDA, I);
+    IsNull := (Item^.sqltype and 1 = 1) and (Item^.sqlind <> nil) and (Item^.sqlind^ < 0);
+    if IsNull then
+      PSmallInt(@FData[FNullOffsets[I]])^ := -1
+    else
+    begin
+      PSmallInt(@FData[FNullOffsets[I]])^ := 0;
+      if (Item^.sqldata <> nil) and (Item^.sqllen <> 0) then
+        Move(Item^.sqldata^, FData[FOffsets[I]], DataLength(Item, Item^.sqldata));
+    end;
+  end;
+end;
+
+procedure TFIBOOMessage.Store(SQLDA: PXSQLDA);
+var
+  Item: PXSQLVAR;
+  I: Integer;
+  Flag: SmallInt;
+begin
+  for I := 0 to High(FOffsets) do
+  begin
+    if I >= SQLDA^.sqld then
+      Break;
+    Item := VariableOf(SQLDA, I);
+    Flag := PSmallInt(@FData[FNullOffsets[I]])^;
+    if (Item^.sqltype and 1 = 1) and (Item^.sqlind <> nil) then
+      Item^.sqlind^ := Flag;
+    if (Flag = 0) and (Item^.sqldata <> nil) and (Item^.sqllen <> 0) then
+      Move(FData[FOffsets[I]], Item^.sqldata^, DataLength(Item, @FData[FOffsets[I]]));
+  end;
+end;
+
+// What the client does for isc_dsql_describe: sqld says how many there are, as many of them
+// are filled as there is room for
+procedure DescribeInto(const Metadata: IMessageMetadata; const Status: IStatus;
+  SQLDA: PXSQLDA);
+
+  procedure SetName(Source: PAnsiChar; var Target: array of AnsiChar; var Count: Short);
+  var
+    L: Integer;
+  begin
+    L := 0;
+    if Source <> nil then
+      while (L < High(Target)) and (Source[L] <> #0) do
+      begin
+        Target[L] := Source[L];
+        Inc(L);
+      end;
+    Target[L] := #0;
+    Count := L;
+  end;
+
+var
+  Item: PXSQLVAR;
+  I, Count, Kind: Integer;
+begin
+  Count := Metadata.getCount(Status);
+  SQLDA^.sqld := Count;
+  if Count > SQLDA^.sqln then
+    Count := SQLDA^.sqln;
+  for I := 0 to Count - 1 do
+  begin
+    Item := VariableOf(SQLDA, I);
+    Kind := Integer(Metadata.getType(Status, I)) and not 1;
+    Item^.sqltype := Kind or Ord(Metadata.isNullable(Status, I));
+    Item^.sqllen := Short(Word(Metadata.getLength(Status, I)));
+    case Kind of
+      SQL_TEXT, SQL_VARYING:
+        begin
+          Item^.sqlsubtype := Short(Word(Metadata.getCharSet(Status, I)));
+          Item^.sqlscale := 0;
+        end;
+      SQL_BLOB:
+        begin
+          Item^.sqlsubtype := Metadata.getSubType(Status, I);
+          Item^.sqlscale := Short(Word(Metadata.getCharSet(Status, I)));
+        end;
+    else
+      begin
+        Item^.sqlsubtype := Metadata.getSubType(Status, I);
+        Item^.sqlscale := Metadata.getScale(Status, I);
+      end;
+    end;
+    SetName(Metadata.getField(Status, I), Item^.sqlname, Item^.sqlname_length);
+    SetName(Metadata.getRelation(Status, I), Item^.relname, Item^.relname_length);
+    SetName(Metadata.getOwner(Status, I), Item^.ownname, Item^.ownname_length);
+    SetName(Metadata.getAlias(Status, I), Item^.aliasname, Item^.aliasname_length);
+  end;
 end;
 
 // Attachment. Its calls are counted as the legacy ones are, for IFIBClientLibrary.Busy
@@ -694,10 +940,8 @@ var
   Call: TFIBOOStatus;
   Holder: IFIBOOTransaction;
   Current, Next: ITransaction;
+  Input: TFIBOOMessage;
 begin
-  // parameters come with the statement
-  if Params <> nil then
-    Exit(Unsupported);
   Holder := nil;
   Current := nil;
   if Transaction <> nil then
@@ -711,18 +955,23 @@ begin
     Exit(CreateByStatement(SQL, Dialect));
   if not Ready then
     Exit(False);
+  Input := nil;
   Call.Start(FMaster);
   FClientLibrary.BeginCall;
   try
     try
+      Input := NewMessage(FMaster, Call.Status, Params);
+      if Input <> nil then
+        Input.Load(Params);
       Next := Attachment.execute(Call.Status, Current, Length(SQL), PAnsiChar(SQL), Dialect,
-        nil, nil, nil, nil);
+        MetadataOf(Input), BufferOf(Input), nil, nil);
       if Holder <> nil then
         Holder.SetTransaction(Next);
     except
       on FbException do ;
     end;
   finally
+    Input.Free;
     FClientLibrary.EndCall;
     Result := Call.Finish;
   end;
@@ -1059,69 +1308,401 @@ end;
 
 // Statement
 
+constructor TFIBOOStatement.Create(const ClientLibrary: IFIBClientLibrary; Slot: PPointer);
+begin
+  inherited Create;
+  FClientLibrary := ClientLibrary;
+  FMaster := FIBOOMaster(ClientLibrary);
+  FSlot := Slot;
+end;
+
+// The statement stays in the slot, its owner has dropped or forgotten it
+destructor TFIBOOStatement.Destroy;
+begin
+  ForgetCursor;
+  inherited Destroy;
+end;
+
+function TFIBOOStatement.Statement: IStatement;
+begin
+  if FSlot = nil then
+    Result := nil
+  else
+    Result := IStatement(FSlot^);
+end;
+
+function TFIBOOStatement.Ready: Boolean;
+begin
+  if FMaster = nil then
+    Result := Unsupported
+  else if Statement = nil then
+    Result := Failed(isc_bad_stmt_handle)
+  else
+    Result := True;
+end;
+
+function TFIBOOStatement.ReadyIn(const Transaction: IFIBApiTransaction;
+  out Current: ITransaction): Boolean;
+begin
+  Current := nil;
+  if Transaction <> nil then
+    Current := (Transaction as IFIBOOTransaction).Transaction;
+  if Current = nil then
+    Result := Failed(isc_bad_trans_handle)
+  else
+    Result := True;
+end;
+
+// Releases a cursor without a call of its own: ours first, then the one it came with unless
+// the client has taken that already
+procedure TFIBOOStatement.ForgetCursor;
+var
+  Old: IResultSet;
+begin
+  Old := FCursor;
+  FCursor := nil;
+  FreeAndNil(FRow);
+  if (Old <> nil) and (Old.release() > 0) then
+    Old.release();
+end;
+
 function TFIBOOStatement.Allocate(const Attachment: IFIBApiAttachment): Boolean;
 begin
-  Result := Unsupported;
+  FAttachment := nil;
+  if (FMaster = nil) or (FSlot = nil) then
+    Exit(Unsupported);
+  if Attachment <> nil then
+    FAttachment := Attachment as IFIBOOAttachment;
+  if (FAttachment = nil) or (FAttachment.Attachment = nil) then
+    Exit(Failed(isc_bad_db_handle));
+  // the client has nothing to allocate before the statement is prepared
+  FIBSetStatusVector(nil, nil);
+  Result := True;
+end;
+
+procedure TFIBOOStatement.Describe(const Status: IStatus; Input: Boolean; SQLDA: PXSQLDA);
+var
+  Metadata: IMessageMetadata;
+begin
+  if Input then
+    Metadata := Statement.getInputMetadata(Status)
+  else
+    Metadata := Statement.getOutputMetadata(Status);
+  try
+    DescribeInto(Metadata, Status, SQLDA);
+  finally
+    Metadata.release();
+  end;
 end;
 
 function TFIBOOStatement.Prepare(const Transaction: IFIBApiTransaction;
   const SQL: FIBByteString; Dialect: Word; Output: PXSQLDA): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current: ITransaction;
 begin
-  Result := Unsupported;
+  if (FMaster = nil) or (FSlot = nil) then
+    Exit(Unsupported);
+  if (FAttachment = nil) or (FAttachment.Attachment = nil) then
+    Exit(Failed(isc_bad_db_handle));
+  if not ReadyIn(Transaction, Current) then
+    Exit(False);
+  if (Statement <> nil) and not Drop then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      FSlot^ := Pointer(FAttachment.Attachment.prepare(Call.Status, Current, Length(SQL),
+        PAnsiChar(SQL), Dialect, IStatement.PREPARE_PREFETCH_METADATA));
+      if Output <> nil then
+        Describe(Call.Status, False, Output);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+end;
+
+function TFIBOOStatement.DescribeCall(Input: Boolean; SQLDA: PXSQLDA): Boolean;
+var
+  Call: TFIBOOStatus;
+begin
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      if SQLDA <> nil then
+        Describe(Call.Status, Input, SQLDA);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOStatement.DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
 begin
-  Result := Unsupported;
+  Result := DescribeCall(True, Params);
 end;
 
 function TFIBOOStatement.DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
 begin
-  Result := Unsupported;
+  Result := DescribeCall(False, Output);
 end;
 
 function TFIBOOStatement.Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-  Params: PXSQLDA): Boolean;
+  Params, Output: PXSQLDA): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current, Next: ITransaction;
+  Input, Row: TFIBOOMessage;
 begin
-  Result := Unsupported;
+  if not Ready or not ReadyIn(Transaction, Current) then
+    Exit(False);
+  Input := nil;
+  Row := nil;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Input := NewMessage(FMaster, Call.Status, Params);
+      if Input <> nil then
+        Input.Load(Params);
+      if Statement.getFlags(Call.Status) and IStatement.FLAG_HAS_CURSOR <> 0 then
+      begin
+        Row := NewMessage(FMaster, Call.Status, Output);
+        // one which the end of its transaction has closed is still held
+        ForgetCursor;
+        FCursor := Statement.openCursor(Call.Status, Current, MetadataOf(Input),
+          BufferOf(Input), MetadataOf(Row), 0);
+        FCursor.addRef();
+        FRow := Row;
+        Row := nil;
+      end
+      else
+      begin
+        Next := Statement.execute(Call.Status, Current, MetadataOf(Input), BufferOf(Input),
+          nil, nil);
+        (Transaction as IFIBOOTransaction).SetTransaction(Next);
+      end;
+    except
+      on FbException do ;
+    end;
+  finally
+    Input.Free;
+    Row.Free;
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOStatement.ExecuteSingleton(const Transaction: IFIBApiTransaction;
   Dialect: Word; Params, Output: PXSQLDA): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current, Next: ITransaction;
+  Input, Row: TFIBOOMessage;
 begin
-  Result := Unsupported;
+  if not Ready or not ReadyIn(Transaction, Current) then
+    Exit(False);
+  Input := nil;
+  Row := nil;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Input := NewMessage(FMaster, Call.Status, Params);
+      if Input <> nil then
+        Input.Load(Params);
+      Row := NewMessage(FMaster, Call.Status, Output);
+      Next := Statement.execute(Call.Status, Current, MetadataOf(Input), BufferOf(Input),
+        MetadataOf(Row), BufferOf(Row));
+      (Transaction as IFIBOOTransaction).SetTransaction(Next);
+      if Row <> nil then
+        Row.Store(Output);
+    except
+      on FbException do ;
+    end;
+  finally
+    Input.Free;
+    Row.Free;
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOStatement.Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+var
+  Call: TFIBOOStatus;
+  Outcome: Integer;
 begin
-  Unsupported;
-  Result := frError;
+  if not Ready then
+    Exit(frError);
+  if (FCursor = nil) or (FRow = nil) then
+  begin
+    Failed(isc_dsql_cursor_err);
+    Exit(frError);
+  end;
+  Outcome := IStatus.RESULT_ERROR;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Outcome := FCursor.fetchNext(Call.Status, FRow.Buffer);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    if not Call.Finish then
+    begin
+      Outcome := IStatus.RESULT_ERROR;
+      // the end of its transaction has closed the cursor: say it as the ISC API does
+      if StatusVectorArray^[1] = isc_bad_result_set then
+        Failed(isc_dsql_cursor_err);
+    end;
+  end;
+  case Outcome of
+    IStatus.RESULT_OK:
+      begin
+        FRow.Store(Output);
+        Result := frRow;
+      end;
+    IStatus.RESULT_NO_DATA:
+      Result := frEnd;
+  else
+    Result := frError;
+  end;
 end;
 
+// A successful close takes one reference, ForgetCursor the rest
 function TFIBOOStatement.CloseCursor: Boolean;
+var
+  Call: TFIBOOStatus;
+  Old: IResultSet;
 begin
-  Result := Unsupported;
+  if not Ready then
+    Exit(False);
+  if FCursor = nil then
+    Exit(Failed(isc_dsql_cursor_close_err));
+  Old := FCursor;
+  FCursor := nil;
+  FreeAndNil(FRow);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    // our reference goes first; nothing is left to close if the client took the other one
+    if Old.release() > 0 then
+      try
+        Old.close(Call.Status);
+      except
+        on FbException do
+          Old.release();
+      end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+  // a cursor which its transaction has closed leaves a warning of no use
+  if Result then
+    FIBSetStatusVector(nil, nil);
 end;
 
+// The interface is gone from the slot whatever the outcome is
 function TFIBOOStatement.Drop: Boolean;
+var
+  Call: TFIBOOStatus;
+  Old: IStatement;
 begin
-  Result := Unsupported;
+  if not Ready then
+    Exit(False);
+  ForgetCursor;
+  Old := Statement;
+  FSlot^ := nil;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Old.free(Call.Status);
+    except
+      on FbException do
+        Old.release();
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+  if Result then
+    FIBSetStatusVector(nil, nil);
 end;
 
 function TFIBOOStatement.SetCursorName(const Name: FIBByteString): Boolean;
+var
+  Call: TFIBOOStatus;
 begin
-  Result := Unsupported;
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Statement.setCursorName(Call.Status, PAnsiChar(Name));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOStatement.SetTimeout(Milliseconds: Cardinal): Boolean;
+var
+  Call: TFIBOOStatus;
 begin
-  Result := Unsupported;
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Statement.setTimeout(Call.Status, Milliseconds);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOStatement.GetInfo(const Items: TBytes; Buffer: Pointer;
   BufferSize: Integer): Boolean;
+var
+  Call: TFIBOOStatus;
 begin
-  Result := Unsupported;
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Statement.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
+        BytePtr(Buffer));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 end.

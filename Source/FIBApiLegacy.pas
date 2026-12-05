@@ -120,7 +120,7 @@ type
       Dialect: Word; Output: PXSQLDA): Boolean;
     function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
     function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
-    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params: PXSQLDA): Boolean;
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params, Output: PXSQLDA): Boolean;
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
       Params, Output: PXSQLDA): Boolean;
     function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
@@ -494,7 +494,7 @@ begin
 end;
 
 function TFIBLegacyStatement.Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-  Params: PXSQLDA): Boolean;
+  Params, Output: PXSQLDA): Boolean;
 begin
   Result := FClientLibrary.isc_dsql_execute(StatusVector, TransactionHandle(Transaction),
     FStmtHandle, Dialect, Params) = 0;

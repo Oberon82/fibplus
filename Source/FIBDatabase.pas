@@ -162,8 +162,8 @@ type
   // Which API of the client library a database uses
   TFIBClientAPI = (
     apiLegacy, // the ISC API
-    // the object oriented API of Firebird 3 and later. Statements, events, shared handles
-    // and encryption keys do not work with it yet
+    // the object oriented API of Firebird 3 and later. Events, shared handles and
+    // encryption keys do not work with it yet
     apiOO
   );
 
@@ -3395,7 +3395,7 @@ end;
 function TFIBDatabase.NewApiStatement(HandlePtr: PISC_STMT_HANDLE): IFIBApiStatement;
 begin
   if FClientAPI = apiOO then
-    Result := FIBOOStatement
+    Result := FIBOOStatement(FClientLibrary, PPointer(HandlePtr))
   else
     Result := FIBLegacyStatement(FClientLibrary, HandlePtr);
 end;

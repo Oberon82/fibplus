@@ -440,6 +440,7 @@ type
     FPrepared: Boolean; // Has the query been prepared?
     FRecordCount: Integer; // How many records have been read so far?
     FHandle: TISC_STMT_HANDLE; // Once prepared, this accesses the SQL Query
+    FOOHandle: Pointer; // the interface with the OO API
     // FHandle for the client API, kept: a fetch of each row goes through it
     FApiStatement: IFIBApiStatement;
 
@@ -540,6 +541,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    // the handle of the ISC API, nil with the OO API
     property Handle: TISC_STMT_HANDLE read FHandle;
     property QueryRunState: TFIBQueryRunState read FQueryRunState;
   private
@@ -549,6 +551,9 @@ type
     function FullNamesNeeded(NamesCut: Boolean): Boolean;
     procedure ReadDescribeInfo(SQLDA: TFIBXSQLDA; ReadNames: Boolean);
     function ApiStatement: IFIBApiStatement;
+    // prepared with either API
+    function HasHandle: Boolean;
+    procedure ForgetHandle;
     // isc_dsql_sql_info for one item
     function RequestInfo(Item: Byte; Buffer: Pointer; BufferSize: Integer): Boolean;
     procedure ReadParamNames;
@@ -3551,7 +3556,7 @@ begin
   try
     if (FOpen) then
       Close;
-    if (FHandle <> nil) then
+    if HasHandle then
       FreeHandle;
   finally
 {$IFDEF CSMonitor}
@@ -3854,7 +3859,7 @@ begin
   WasOpen := FOpen;
   try
     Include(FQueryRunState, qrsInClose);
-    if (FHandle <> nil) and FOpen then
+    if HasHandle and FOpen then
       case SQLType of
         SQLSelect, SQLSelectForUpdate:
           begin
@@ -3916,7 +3921,7 @@ end;
 
 procedure TFIBQuery.DatabaseDisconnecting(Sender: TObject);
 begin
-  if (FHandle <> nil) then
+  if HasHandle then
   begin
     CloseCursor(False);
     FreeHandle;
@@ -3926,7 +3931,7 @@ end;
 procedure TFIBQuery.DatabaseConnectionLost(Sender: TObject);
 begin
   // Close must not call the server
-  FHandle := nil;
+  ForgetHandle;
   FApiStatement := nil;
   CloseCursor(False);
   FPrepared := False;
@@ -4443,7 +4448,7 @@ begin
           begin
             StartStatisticExec(FProcessedSQL);
             Call(FIBApiCode(ApiStatement.Execute(FBase.ApiTransaction,
-              Word(Database.SQLDialect), xSQLDA)), True);
+              Word(Database.SQLDialect), xSQLDA, FSQLRecord.FXSQLDA)), True);
             EndStatisticExec(FProcessedSQL);
             FOpen := True;
             FBOF := True;
@@ -4486,7 +4491,7 @@ begin
         begin
           StartStatisticExec(FProcessedSQL);
           Call(FIBApiCode(ApiStatement.Execute(FBase.ApiTransaction,
-            Word(Database.SQLDialect), xSQLDA)), True);
+            Word(Database.SQLDialect), xSQLDA, nil)), True);
           EndStatisticExec(FProcessedSQL);
           if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
             DoLog;
@@ -4868,7 +4873,7 @@ var
 begin
   try
     FSQLRecord.Count := 0;
-    if FHandle <> nil then
+    if HasHandle then
     begin
       isc_res := Call(FIBApiCode(ApiStatement.Drop), False);
       if (StatusVector^ = 1) and (isc_res > 0) and
@@ -4878,7 +4883,7 @@ begin
     end;
   finally
     FPrepared := False;
-    FHandle := nil;
+    ForgetHandle;
     // the next statement may be of another client library
     FApiStatement := nil;
   end;
@@ -4913,10 +4918,24 @@ begin
   Inc(SourceBuffer, L + 2);
 end;
 
+function TFIBQuery.HasHandle: Boolean;
+begin
+  Result := (FHandle <> nil) or (FOOHandle <> nil);
+end;
+
+procedure TFIBQuery.ForgetHandle;
+begin
+  FHandle := nil;
+  FOOHandle := nil;
+end;
+
 function TFIBQuery.ApiStatement: IFIBApiStatement;
 begin
   if FApiStatement = nil then
-    FApiStatement := Database.NewApiStatement(@FHandle);
+    if Database.ClientAPI = apiOO then
+      FApiStatement := Database.NewApiStatement(PISC_STMT_HANDLE(@FOOHandle))
+    else
+      FApiStatement := Database.NewApiStatement(@FHandle);
   Result := FApiStatement;
 end;
 
@@ -4949,7 +4968,7 @@ var
 begin
   if not Prepared then
     Exit;
-  if Database.IsFirebirdConnect and (Database.ServerMajorVersion >= 2) and (FHandle <> nil { for MDT } ) then
+  if Database.IsFirebirdConnect and (Database.ServerMajorVersion >= 2) and HasHandle { for MDT } then
   begin
     ReadDescribeInfo(FSQLRecord, False);
     if FRelationAliasesRead then
@@ -4991,7 +5010,7 @@ var
   end;
 
 begin
-  if FHandle = nil then
+  if not HasHandle then
     Exit;
   IsSelect := SQLDA = FSQLRecord;
   if IsSelect then
@@ -6035,8 +6054,7 @@ begin
         begin
           Database.SQLLogger.WriteData(CmpFullName(Self), 'Error on Prepare:', FProcessedSQL, lfQPrepare);
         end;
-        if (FHandle <> nil) then
-          FreeHandle;
+        FreeHandle;
         raise;
       end;
     end;
@@ -6168,7 +6186,7 @@ end;
 
 procedure TFIBQuery.ApplyStatementTimeout(Value: Cardinal);
 begin
-  if (FHandle = nil) or not TimeoutApplies then
+  if not HasHandle or not TimeoutApplies then
     Exit;
   Database.RequireStatementTimeout(CmpPropPath(Self, 'StatementTimeout'), Value);
   if Database.Capabilities.StatementTimeout then
@@ -6237,7 +6255,7 @@ begin
     end;
   if Assigned(OnSQLChanging) then
     OnSQLChanging(Self);
-  if FHandle <> nil then
+  if HasHandle then
     FreeHandle;
   FMacroChanged := False;
 end;

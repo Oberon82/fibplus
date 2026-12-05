@@ -140,8 +140,10 @@ type
       Dialect: Word; Output: PXSQLDA): Boolean;
     function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
     function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
-    // For a SELECT this opens the cursor
-    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params: PXSQLDA): Boolean;
+    // For a SELECT this opens the cursor. Output is then what the rows will be fetched into,
+    // as described and with the types the caller wants them in; nil for other statements
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
+      Params, Output: PXSQLDA): Boolean;
     // A statement which returns one row at once (EXECUTE PROCEDURE, RETURNING)
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
       Params, Output: PXSQLDA): Boolean;
