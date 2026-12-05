@@ -6,7 +6,8 @@ unit Test.ApiOO;
 interface
 
 uses
-  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals, ibase, FIBDatabase;
+  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals, ibase, FIBDatabase,
+  FIBQuery;
 
 type
   [TestFixture]
@@ -45,6 +46,14 @@ type
     function RowCount: string;
     // the ID of the BLOB or array which the SQL selects, as the legacy API reads it
     function SelectID(const SQL: string): TISC_QUAD;
+    // in a transaction which is started for it; the caller frees it
+    function NewQuery(const Source: TFIBDatabase; const Work: TFIBTransaction;
+      const SQL: string): TFIBQuery;
+    // table V with a column of each type, row 1 with values and row 2 with nulls
+    procedure CreateTypes;
+    function TypesSelect: string;
+    // what a cursor does after the commit of its transaction
+    function AfterCommit(const Source: TFIBDatabase; const Work: TFIBTransaction): string;
   public
     [Setup]
     procedure Setup; override;
@@ -86,14 +95,50 @@ type
     [Test]
     procedure ArrayIsWritten;
     [Test]
-    procedure StatementsAreNotSupportedYet;
+    procedure ColumnsAreDescribedAsWithTheLegacyApi;
+    [Test]
+    procedure LongNamesAreDescribed;
+    [Test]
+    procedure ParametersAreDescribedAsWithTheLegacyApi;
+    [Test]
+    procedure RowsAreTheSame;
+    [Test]
+    procedure ParametersAreStored;
+    [Test]
+    procedure ManyRowsAreFetched;
+    [Test]
+    procedure SingletonResults;
+    [Test]
+    procedure ExecuteImmediateWithParameters;
+    [Test]
+    procedure PreparedQueryIsExecutedAgain;
+    [Test]
+    procedure CursorOverCommitRetaining;
+    [Test]
+    procedure CursorAfterCommitIsAsWithTheLegacyApi;
+    [Test]
+    procedure PositionedUpdate;
+    [Test]
+    procedure PlanAndAffectedRows;
+    [Test]
+    procedure ErrorsLeaveTheQueryUsable;
+    [Test]
+    procedure StatementTimeoutIsSet;
+    [Test]
+    procedure DataSetEdits;
+    [Test]
+    procedure ArrayIsStoredByAStatement;
+    [Test]
+    procedure ClosingTheDatabaseWithAnOpenQuery;
+    [Test]
+    procedure KilledAttachmentWithAnOpenQuery;
   end;
 
 implementation
 
 uses
   System.Classes, System.IOUtils, System.Variants, Data.DB, Firebird, FIB, FIBApi, FIBApiLegacy,
-  FIBApiOO, FIBMiscellaneous, FIBArray, FIBQuery;
+  FIBApiOO, FIBMiscellaneous, FIBArray, FIBDataSet;
 
 const
   // any two error codes
@@ -270,8 +315,6 @@ begin
   Result.SQLDialect := 3;
   Result.DBParams.Assign(Source.DBParams);
   Result.ClientAPI := apiOO;
-  // reading the server time takes a query
-  Result.SynchronizeTime := False;
 end;
 
 procedure TApiOOComponentTests.Setup;
@@ -747,16 +790,698 @@ begin
   end;
 end;
 
-// until the OO statement is written
-procedure TApiOOComponentTests.StatementsAreNotSupportedYet;
+// Statements
+
+type
+  THackQuery = class(TFIBQuery);
+
+function TApiOOComponentTests.NewQuery(const Source: TFIBDatabase;
+  const Work: TFIBTransaction; const SQL: string): TFIBQuery;
+begin
+  Result := TFIBQuery.Create(nil);
+  Result.Database := Source;
+  Result.Transaction := Work;
+  Result.SQL.Text := SQL;
+  if not Work.InTransaction then
+    Work.StartTransaction;
+end;
+
+procedure TApiOOComponentTests.CreateTypes;
+var
+  Fb4Columns, Fb4Values: string;
+begin
+  Fb4Columns := '';
+  Fb4Values := '';
+  if Database.ServerMajorVersion >= 4 then
+  begin
+    Fb4Columns := ', C_INT128 int128, C_DEC16 decfloat(16), C_DEC34 decfloat(34),' +
+      ' C_TIMETZ time with time zone, C_STAMPTZ timestamp with time zone';
+    Fb4Values := ', 170141183460469231731687303715884105, 1.234567890123456,' +
+      ' 1.234567890123456789012345678901234, time ''10:00:00 +02:00'',' +
+      ' timestamp ''2026-12-05 10:00:00 +02:00''';
+  end;
+  ExecSQL('create table V (ID integer not null, C_SMALL smallint, C_INT integer,' +
+    ' C_BIG bigint, C_NUM numeric(18,4), C_DEC decimal(9,2), C_FLOAT float,' +
+    ' C_DOUBLE double precision, C_DATE date, C_TIME time, C_STAMP timestamp,' +
+    ' C_BOOL boolean, C_CHAR char(10), C_VAR varchar(40),' +
+    ' C_LV varchar(20) character set win1257 collate win1257_lv,' +
+    ' C_OCT varchar(16) character set octets, C_TEXT blob sub_type text,' +
+    ' C_BIN blob sub_type binary, C_LVTEXT blob sub_type text character set win1257,' +
+    ' C_ARRAY integer[1:3]' + Fb4Columns + ')');
+  ExecSQL('insert into V values (1, -2, 3, 4000000000, 12345.6789, -12.34, 1.5, 2.25,' +
+    ' date ''2026-12-05'', time ''13:14:15.1234'', timestamp ''2026-12-05 13:14:15.1234'',' +
+    ' true, ''abc'', ''R'#$012B'ga '#$0101'bele'', ''J'#$016B'rmala'', x''00FF10'',' +
+    ' ''long text'', x''010203'', '''#$0136'ekava'', null' + Fb4Values + ')');
+  ExecSQL('insert into V (ID) values (2)');
+end;
+
+function TApiOOComponentTests.TypesSelect: string;
+begin
+  Result := 'select V.*, V.ID + 1 as NEXT_ID, ''text'' as LITERAL, null as NOTHING,' +
+    ' current_user, C_NUM * 2, upper(C_VAR) from V order by ID';
+end;
+
+function DescriptionOf(const V: TFIBXSQLVAR): string;
+begin
+  Result := Format('%s: type %d scale %d subtype %d length %d, [%s] [%s] [%s] [%s]',
+    [V.Name, V.Data^.sqltype, V.Data^.sqlscale, V.Data^.sqlsubtype, V.Data^.sqllen,
+     V.SqlName, V.RelationName, V.OwnerName, V.AliasName]);
+end;
+
+procedure TApiOOComponentTests.ColumnsAreDescribedAsWithTheLegacyApi;
+var
+  Legacy, OO: TFIBQuery;
+  I: Integer;
+begin
+  CreateTypes;
+  FOO.Open;
+  OO := nil;
+  Legacy := NewQuery(Database, Transaction, TypesSelect);
+  try
+    OO := NewQuery(FOO, FOOTransaction, TypesSelect);
+    Legacy.Prepare;
+    OO.Prepare;
+    Assert.IsTrue(OO.Handle = nil, 'no ISC handle');
+    Assert.AreEqual(Legacy.FieldCount, OO.FieldCount, 'columns');
+    for I := 0 to Legacy.FieldCount - 1 do
+      Assert.AreEqual(DescriptionOf(Legacy.Current[I]), DescriptionOf(OO.Current[I]));
+  finally
+    OO.Free;
+    Legacy.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.LongNamesAreDescribed;
+const
+  TableName = 'A_TABLE_WITH_A_NAME_WHICH_IS_LONGER_THAN_31_CHARACTERS';
+  ColumnName = 'A_COLUMN_WITH_A_NAME_WHICH_IS_LONGER_THAN_31_CHARACTERS';
+var
+  OO: TFIBQuery;
+begin
+  if Database.ServerMajorVersion < 4 then
+  begin
+    Assert.Pass('needs Firebird 4');
+    Exit;
+  end;
+  ExecSQL('create table ' + TableName + ' (' + ColumnName + ' integer)');
+  FOO.Open;
+  OO := NewQuery(FOO, FOOTransaction, 'select ' + ColumnName + ' from ' + TableName);
+  try
+    OO.Prepare;
+    Assert.AreEqual(ColumnName, OO.Current[0].SqlName);
+    Assert.AreEqual(TableName, OO.Current[0].RelationName);
+    OO.ExecQuery;
+    Assert.IsTrue(OO.FieldByName(ColumnName) <> nil);
+  finally
+    OO.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.ParametersAreDescribedAsWithTheLegacyApi;
+var
+  Legacy, OO: TFIBQuery;
+  I: Integer;
+  SQL: string;
+begin
+  CreateTypes;
+  FOO.Open;
+  SQL := 'update V set C_SMALL = :C_SMALL, C_INT = :C_INT, C_BIG = :C_BIG,' +
+    ' C_NUM = :C_NUM, C_DEC = :C_DEC, C_FLOAT = :C_FLOAT, C_DOUBLE = :C_DOUBLE,' +
+    ' C_DATE = :C_DATE, C_TIME = :C_TIME, C_STAMP = :C_STAMP, C_BOOL = :C_BOOL,' +
+    ' C_CHAR = :C_CHAR, C_VAR = :C_VAR, C_LV = :C_LV, C_OCT = :C_OCT,' +
+    ' C_TEXT = :C_TEXT, C_BIN = :C_BIN, C_LVTEXT = :C_LVTEXT, C_ARRAY = :C_ARRAY' +
+    ' where ID = :ID';
+  OO := nil;
+  Legacy := NewQuery(Database, Transaction, SQL);
+  try
+    OO := NewQuery(FOO, FOOTransaction, SQL);
+    Legacy.Prepare;
+    OO.Prepare;
+    Assert.AreEqual(Legacy.Params.Count, OO.Params.Count, 'parameters');
+    for I := 0 to Legacy.Params.Count - 1 do
+      Assert.AreEqual(DescriptionOf(Legacy.Params[I]), DescriptionOf(OO.Params[I]));
+  finally
+    OO.Free;
+    Legacy.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.RowsAreTheSame;
+var
+  Legacy, OO: TFIBQuery;
+  I, Rows: Integer;
+  Column: string;
+begin
+  CreateTypes;
+  FOO.Open;
+  OO := nil;
+  Legacy := NewQuery(Database, Transaction, TypesSelect);
+  try
+    OO := NewQuery(FOO, FOOTransaction, TypesSelect);
+    Legacy.ExecQuery;
+    OO.ExecQuery;
+    Rows := 0;
+    while not Legacy.Eof do
+    begin
+      Assert.IsFalse(OO.Eof, 'fewer rows');
+      for I := 0 to Legacy.FieldCount - 1 do
+      begin
+        Column := Format('row %d, %s', [Rows + 1, Legacy.Current[I].Name]);
+        Assert.IsTrue(Legacy.Current[I].IsNull = OO.Current[I].IsNull, Column);
+        Assert.AreEqual(Legacy.Current[I].AsString, OO.Current[I].AsString, Column);
+      end;
+      Inc(Rows);
+      Legacy.Next;
+      OO.Next;
+    end;
+    Assert.IsTrue(OO.Eof, 'more rows');
+    Assert.AreEqual(2, Rows);
+  finally
+    OO.Free;
+    Legacy.Free;
+  end;
+end;
+
+// the same assignments for either API
+procedure AssignValues(const Query: TFIBQuery; ID: Integer);
+begin
+  Query.ParamByName('ID').AsInteger := ID;
+  Query.ParamByName('C_SMALL').AsShort := -7;
+  Query.ParamByName('C_INT').AsInteger := 123456;
+  Query.ParamByName('C_BIG').AsInt64 := -5000000000;
+  Query.ParamByName('C_NUM').AsCurrency := 123.4567;
+  Query.ParamByName('C_DEC').AsDouble := -1.25;
+  Query.ParamByName('C_FLOAT').AsDouble := 1.5;
+  Query.ParamByName('C_DOUBLE').AsDouble := 3.14159265;
+  Query.ParamByName('C_DATE').AsDate := EncodeDate(2026, 12, 5);
+  Query.ParamByName('C_TIME').AsTime := EncodeTime(13, 14, 15, 123);
+  Query.ParamByName('C_STAMP').AsDateTime := EncodeDate(2026, 12, 5) + EncodeTime(1, 2, 3, 4);
+  Query.ParamByName('C_BOOL').AsBoolean := True;
+  Query.ParamByName('C_CHAR').AsString := 'abc';
+  Query.ParamByName('C_VAR').AsString := 'R'#$012B'ga';
+  Query.ParamByName('C_LV').AsString := 'J'#$016B'rmala';
+  Query.ParamByName('C_OCT').AsString := 'xy';
+  Query.ParamByName('C_TEXT').AsString := StringOfChar(#$0101, 100000);
+  Query.ParamByName('C_BIN').AsString := 'binary';
+  Query.ParamByName('C_LVTEXT').AsString := #$0136'ekava';
+end;
+
+procedure TApiOOComponentTests.ParametersAreStored;
+const
+  Columns = 'ID, C_SMALL, C_INT, C_BIG, C_NUM, C_DEC, C_FLOAT, C_DOUBLE, C_DATE, C_TIME,' +
+    ' C_STAMP, C_BOOL, C_CHAR, C_VAR, C_LV, C_OCT, C_TEXT, C_BIN, C_LVTEXT';
+var
+  SQL: string;
+  Query, Other: TFIBQuery;
+  I: Integer;
+begin
+  CreateTypes;
+  FOO.Open;
+  SQL := 'insert into V (' + Columns + ') values (:' +
+    StringReplace(Columns, ', ', ', :', [rfReplaceAll]) + ')';
+
+  Query := NewQuery(Database, Transaction, SQL);
+  try
+    AssignValues(Query, 10);
+    Query.ExecQuery;
+    Transaction.Commit;
+  finally
+    Query.Free;
+  end;
+
+  Query := NewQuery(FOO, FOOTransaction, SQL);
+  try
+    AssignValues(Query, 11);
+    Query.ExecQuery;
+    // the statement again, with nulls
+    for I := 0 to Query.Params.Count - 1 do
+      Query.Params[I].IsNull := True;
+    Query.ParamByName('ID').AsInteger := 12;
+    Query.ExecQuery;
+    FOOTransaction.Commit;
+  finally
+    Query.Free;
+  end;
+
+  Other := nil;
+  Query := NewQuery(Database, Transaction, 'select ' + Columns + ' from V where ID = 10');
+  try
+    Other := NewQuery(Database, Transaction, 'select ' + Columns + ' from V where ID = 11');
+    Query.ExecQuery;
+    Other.ExecQuery;
+    Assert.IsFalse(Other.Eof, 'the row of OO');
+    for I := 1 to Query.FieldCount - 1 do
+    begin
+      Assert.IsFalse(Other.Current[I].IsNull, Query.Current[I].Name);
+      Assert.AreEqual(Query.Current[I].AsString, Other.Current[I].AsString, Query.Current[I].Name);
+    end;
+    Other.Close;
+    Other.SQL.Text := 'select ' + Columns + ' from V where ID = 12';
+    Other.ExecQuery;
+    for I := 1 to Other.FieldCount - 1 do
+      Assert.IsTrue(Other.Current[I].IsNull, Other.Current[I].Name);
+  finally
+    Other.Free;
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.ManyRowsAreFetched;
+var
+  Query: TFIBQuery;
+  Sum: Int64;
 begin
   FOO.Open;
-  Assert.WillRaise(
-    procedure
+  Query := NewQuery(FOO, FOOTransaction,
+    'with recursive R (N) as (select 1 from rdb$database union all' +
+    ' select N + 1 from R where N < 1000) select R.N from R');
+  try
+    Sum := 0;
+    Query.ExecQuery;
+    while not Query.Eof do
     begin
-      FOO.QueryValueAsStr('select 1 from rdb$database', 0);
-    end, EFIBInterBaseError);
-  Assert.IsTrue(FOO.Connected);
+      Inc(Sum, Query.Current[0].AsInteger);
+      Query.Next;
+    end;
+    Assert.AreEqual(1000, Query.RecordCount);
+    Assert.AreEqual(Int64(500500), Sum);
+  finally
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.SingletonResults;
+var
+  Query: TFIBQuery;
+begin
+  ExecSQL('create table R (ID integer, NAME varchar(20))');
+  ExecSQL('create procedure P (A integer, B varchar(10)) returns (S integer, W varchar(30))' +
+    ' as begin S = A * 2; W = B || ''!''; end');
+  FOO.Open;
+  Query := NewQuery(FOO, FOOTransaction, 'execute procedure P (:A, :B)');
+  try
+    Query.ParamByName('A').AsInteger := 21;
+    Query.ParamByName('B').AsString := 'yes';
+    Query.ExecQuery;
+    Assert.AreEqual(42, Query.FieldByName('S').AsInteger);
+    Assert.AreEqual('yes!', Query.FieldByName('W').AsString);
+
+    Query.SQL.Text := 'insert into R values (7, :NAME) returning ID, NAME';
+    Query.ParamByName('NAME').AsString := 'seven';
+    Query.ExecQuery;
+    Assert.AreEqual(7, Query.FieldByName('ID').AsInteger);
+    Assert.AreEqual('seven', Query.FieldByName('NAME').AsString);
+
+    // no variables at all
+    Query.SQL.Text := 'execute block as begin insert into R values (8, null); end';
+    Query.ExecQuery;
+    FOOTransaction.Commit;
+    Assert.AreEqual('2', Database.QueryValueAsStr('select count(*) from R', 0));
+  finally
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.ExecuteImmediateWithParameters;
+var
+  Query: TFIBQuery;
+begin
+  OpenWithTable;
+  Query := NewQuery(FOO, FOOTransaction, 'insert into T values (:N)');
+  try
+    Query.ParamByName('N').AsInteger := 5;
+    Query.ExecuteImmediate;
+    FOOTransaction.Commit;
+  finally
+    Query.Free;
+  end;
+  Assert.AreEqual('5', Database.QueryValueAsStr('select N from T', 0));
+end;
+
+procedure TApiOOComponentTests.PreparedQueryIsExecutedAgain;
+var
+  Query: TFIBQuery;
+  I: Integer;
+begin
+  OpenWithTable;
+  ExecSQL('insert into T values (1)');
+  ExecSQL('insert into T values (2)');
+  Query := NewQuery(FOO, FOOTransaction, 'select N from T where N >= :N order by N');
+  try
+    Query.Prepare;
+    for I := 1 to 3 do
+    begin
+      Query.ParamByName('N').AsInteger := I;
+      Query.ExecQuery;
+      if I < 3 then
+        Assert.AreEqual(I, Query.Current[0].AsInteger)
+      else
+        Assert.IsTrue(Query.Eof, 'no row');
+      // the first time with rows left in the cursor
+      Query.Close;
+    end;
+    // and in a new transaction
+    FOOTransaction.Commit;
+    FOOTransaction.StartTransaction;
+    Query.ParamByName('N').AsInteger := 2;
+    Query.ExecQuery;
+    Assert.AreEqual(2, Query.Current[0].AsInteger);
+  finally
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.CursorOverCommitRetaining;
+var
+  Query: TFIBQuery;
+begin
+  OpenWithTable;
+  ExecSQL('insert into T values (1)');
+  ExecSQL('insert into T values (2)');
+  Query := NewQuery(FOO, FOOTransaction, 'select N from T order by N');
+  try
+    Query.ExecQuery;
+    FOOTransaction.CommitRetaining;
+    Query.Next;
+    Assert.IsFalse(Query.Eof);
+    Assert.AreEqual(2, Query.Current[0].AsInteger);
+  finally
+    Query.Free;
+  end;
+end;
+
+function TApiOOComponentTests.AfterCommit(const Source: TFIBDatabase;
+  const Work: TFIBTransaction): string;
+var
+  Query: TFIBQuery;
+begin
+  Query := NewQuery(Source, Work, 'select N from T order by N');
+  try
+    // as the query of a dataset with cached updates
+    THackQuery(Query).FAutoCloseOnTransactionEnd := False;
+    Query.ExecQuery;
+    Work.Commit;
+    Work.StartTransaction;
+    try
+      Query.Next;
+      Result := 'fetch: eof ' + BoolToStr(Query.Eof, True);
+    except
+      on E: Exception do
+        Result := 'fetch raised ' + E.ClassName;
+    end;
+    try
+      Query.Close;
+      Result := Result + ', closed';
+    except
+      on E: Exception do
+        Result := Result + ', close raised ' + E.Message;
+    end;
+    // the statement is still good
+    Query.ExecQuery;
+    Result := Result + ', again ' + Query.Current[0].AsString;
+
+    // a close without a fetch before it
+    Work.Commit;
+    Work.StartTransaction;
+    try
+      Query.Close;
+      Result := Result + ', closed';
+    except
+      on E: Exception do
+        Result := Result + ', close raised ' + E.Message;
+    end;
+    Query.ExecQuery;
+    // and an execute without a close before it
+    Work.Commit;
+    Work.StartTransaction;
+    Query.ExecQuery;
+    Result := Result + ', again ' + Query.Current[0].AsString;
+  finally
+    Query.Free;
+    if Work.InTransaction then
+      Work.Commit;
+  end;
+end;
+
+procedure TApiOOComponentTests.CursorAfterCommitIsAsWithTheLegacyApi;
+var
+  Expected: string;
+begin
+  OpenWithTable;
+  ExecSQL('insert into T values (1)');
+  ExecSQL('insert into T values (2)');
+  Expected := AfterCommit(Database, Transaction);
+  Assert.AreEqual(Expected, AfterCommit(FOO, FOOTransaction));
+end;
+
+procedure TApiOOComponentTests.PositionedUpdate;
+var
+  Query, Update: TFIBQuery;
+begin
+  OpenWithTable;
+  ExecSQL('insert into T values (1)');
+  ExecSQL('insert into T values (2)');
+  Update := nil;
+  Query := NewQuery(FOO, FOOTransaction, 'select N from T for update');
+  try
+    // the name which FIBPlus makes up is of digits only, SQL would need it quoted
+    Query.CursorName := 'ROWS_OF_T';
+    Query.ExecQuery;
+    Update := NewQuery(FOO, FOOTransaction,
+      'update T set N = N * 10 where current of ' + Query.CursorName);
+    while not Query.Eof do
+    begin
+      Update.ExecQuery;
+      Query.Next;
+    end;
+    Query.Close;
+    FOOTransaction.Commit;
+  finally
+    Update.Free;
+    Query.Free;
+  end;
+  Assert.AreEqual('30', Database.QueryValueAsStr('select sum(N) from T', 0));
+end;
+
+procedure TApiOOComponentTests.PlanAndAffectedRows;
+const
+  SQL = 'update T set N = N where N > 1';
+var
+  Legacy, OO: TFIBQuery;
+begin
+  OpenWithTable;
+  ExecSQL('insert into T values (1)');
+  ExecSQL('insert into T values (2)');
+  ExecSQL('insert into T values (3)');
+  OO := nil;
+  Legacy := NewQuery(Database, Transaction, SQL);
+  try
+    OO := NewQuery(FOO, FOOTransaction, SQL);
+    Legacy.Prepare;
+    OO.Prepare;
+    Assert.IsTrue(OO.Plan <> '', 'plan');
+    Assert.AreEqual(Legacy.Plan, OO.Plan);
+    OO.ExecQuery;
+    Assert.AreEqual(2, OO.RowsAffected);
+    FOOTransaction.Rollback;
+  finally
+    OO.Free;
+    Legacy.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.ErrorsLeaveTheQueryUsable;
+var
+  Query: TFIBQuery;
+begin
+  ExecSQL('create table K (ID integer not null primary key)');
+  ExecSQL('insert into K values (1)');
+  FOO.Open;
+  Query := NewQuery(FOO, FOOTransaction, 'select NO_SUCH_COLUMN from K');
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        Query.Prepare;
+      end, EFIBInterBaseError, 'prepare');
+    Assert.IsFalse(Query.Prepared);
+    Assert.AreEqual(0, Query.FieldCount);
+
+    Query.SQL.Text := 'insert into K values (:ID)';
+    Query.ParamByName('ID').AsInteger := 1;
+    Assert.WillRaise(
+      procedure
+      begin
+        Query.ExecQuery;
+      end, EFIBInterBaseError, 'execute');
+    Query.ParamByName('ID').AsInteger := 2;
+    Query.ExecQuery;
+
+    // fails while the rows are fetched
+    Query.SQL.Text := 'select 1 / (ID - 2) from K order by ID';
+    Assert.WillRaise(
+      procedure
+      begin
+        Query.ExecQuery;
+        while not Query.Eof do
+          Query.Next;
+      end, EFIBInterBaseError, 'fetch');
+    Query.Close;
+
+    Query.SQL.Text := 'select count(*) from K';
+    Query.ExecQuery;
+    Assert.AreEqual(2, Query.Current[0].AsInteger);
+  finally
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.StatementTimeoutIsSet;
+var
+  Query: TFIBQuery;
+begin
+  FOO.Open;
+  if not FOO.Capabilities.StatementTimeout then
+  begin
+    Assert.Pass('needs Firebird 4');
+    Exit;
+  end;
+  // runs for far longer
+  Query := NewQuery(FOO, FOOTransaction,
+    'execute block as declare N bigint = 0; begin while (N < 1000000000) do N = N + 1; end');
+  try
+    Query.StatementTimeout := 500;
+    Assert.WillRaise(
+      procedure
+      begin
+        Query.ExecQuery;
+      end, EFIBInterBaseError);
+  finally
+    Query.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.DataSetEdits;
+var
+  DataSet: TFIBDataSet;
+begin
+  ExecSQL('create table ITEMS (ID integer not null primary key, NAME varchar(40))');
+  ExecSQL('insert into ITEMS values (1, ''one'')');
+  ExecSQL('insert into ITEMS values (2, ''two'')');
+  FOO.Open;
+  DataSet := TFIBDataSet.Create(nil);
+  try
+    DataSet.Database := FOO;
+    DataSet.Transaction := FOOTransaction;
+    DataSet.UpdateTransaction := FOOTransaction;
+    DataSet.SelectSQL.Text := 'select ID, NAME from ITEMS order by ID';
+    DataSet.InsertSQL.Text := 'insert into ITEMS (ID, NAME) values (:ID, :NAME)';
+    DataSet.UpdateSQL.Text := 'update ITEMS set NAME = :NAME where ID = :OLD_ID';
+    DataSet.DeleteSQL.Text := 'delete from ITEMS where ID = :OLD_ID';
+    DataSet.RefreshSQL.Text := 'select ID, NAME from ITEMS where ID = :OLD_ID';
+    FOOTransaction.StartTransaction;
+    DataSet.Open;
+    DataSet.Edit;
+    DataSet.FieldByName('NAME').AsString := 'changed';
+    DataSet.Post;
+    DataSet.Refresh;
+    Assert.AreEqual('changed', DataSet.FieldByName('NAME').AsString);
+    DataSet.Next;
+    DataSet.Delete;
+    DataSet.Append;
+    DataSet.FieldByName('ID').AsInteger := 3;
+    DataSet.FieldByName('NAME').AsString := 'three';
+    DataSet.Post;
+    DataSet.Close;
+    FOOTransaction.Commit;
+  finally
+    DataSet.Free;
+  end;
+  Assert.AreEqual('changed,three',
+    Database.QueryValueAsStr('select list(NAME) from (select NAME from ITEMS order by ID)', 0));
+end;
+
+procedure TApiOOComponentTests.ArrayIsStoredByAStatement;
+var
+  ID: TISC_QUAD;
+  Info: TFIBArray;
+  Buffer: TBytes;
+  Value: Variant;
+  Query: TFIBQuery;
+begin
+  ExecSQL('create table A (N integer[1:3])');
+  ExecSQL('insert into A values (null)');
+  Transaction.StartTransaction;
+  Info := TFIBArray.Create(Database, Transaction, 'A', 'N');
+  try
+    FOO.Open;
+    SetLength(Buffer, Info.ArraySize);
+    PInteger(@Buffer[0])^ := 4;
+    PInteger(@Buffer[4])^ := 5;
+    PInteger(@Buffer[8])^ := 6;
+    Query := NewQuery(FOO, FOOTransaction, 'update A set N = :N');
+    try
+      FillChar(ID, SizeOf(ID), 0);
+      Info.PutSlice(PAnsiChar(@Buffer[0]), ID, FOO.ApiAttachment, FOOTransaction.ApiTransaction);
+      Query.ParamByName('N').AsQuad := ID;
+      Query.ExecQuery;
+      FOOTransaction.Commit;
+    finally
+      Query.Free;
+    end;
+
+    ID := SelectID('select N from A');
+    FillChar(Buffer[0], Length(Buffer), 0);
+    Transaction.StartTransaction;
+    Assert.AreEqual(Info.ArraySize, Info.GetSlice(@ID, PAnsiChar(@Buffer[0]),
+      Database.ApiAttachment, Transaction.ApiTransaction));
+    Value := Info.BufferToVariant(PAnsiChar(@Buffer[0]));
+    Assert.AreEqual(4, Integer(Value[1]));
+    Assert.AreEqual(6, Integer(Value[3]));
+  finally
+    Info.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.ClosingTheDatabaseWithAnOpenQuery;
+var
+  Query: TFIBQuery;
+begin
+  FOO.Open;
+  Query := NewQuery(FOO, FOOTransaction, 'select RDB$RELATION_ID from RDB$RELATIONS');
+  try
+    Query.ExecQuery;
+    FOO.Close;
+    Assert.IsFalse(Query.Open, 'closed with the database');
+    Assert.IsFalse(Query.Prepared);
+    FOO.Open;
+    FOOTransaction.StartTransaction;
+    Query.ExecQuery;
+    Assert.IsFalse(Query.Eof, 'prepared again');
+  finally
+    Query.Free;
+  end;
+end;
+
+// the cursor and the statement go with the attachment which is given up
+procedure TApiOOComponentTests.KilledAttachmentWithAnOpenQuery;
+var
+  Query: TFIBQuery;
+begin
+  FOO.Open;
+  Query := NewQuery(FOO, FOOTransaction, 'select RDB$RELATION_ID from RDB$RELATIONS');
+  try
+    Query.ExecQuery;
+    Database.Execute(Format('DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = %d',
+      [FOO.AttachmentID]));
+    // the server closes it asynchronously
+    Sleep(500);
+    Assert.IsFalse(FOO.TestConnected);
+    Assert.IsFalse(FOO.Connected);
+    Assert.IsFalse(Query.Open);
+  finally
+    Query.Free;
+  end;
 end;
 
 initialization
