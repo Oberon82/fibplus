@@ -42,7 +42,8 @@ uses
   Test.ScenarioLarge in 'Test.ScenarioLarge.pas',
   Test.ScenarioThreads in 'Test.ScenarioThreads.pas',
   Test.ScenarioLatvian in 'Test.ScenarioLatvian.pas',
-  Test.ScenarioTriggers in 'Test.ScenarioTriggers.pas';
+  Test.ScenarioTriggers in 'Test.ScenarioTriggers.pas',
+  Test.ScenarioLifecycle in 'Test.ScenarioLifecycle.pas';
 
 procedure RunConsole;
 var

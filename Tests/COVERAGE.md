@@ -141,6 +141,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   error messages, search, filter and sort on the client, batch files (`Test.ScenarioLatvian.pas`)
 - [x] triggers and procedures: server values by RETURNING and refresh, refused insert, update and
   delete, cached updates, cascades, views, selectable procedures (`Test.ScenarioTriggers.pas`)
+- [x] component lifecycle: a data module from a stream, freeing in any order, close, reconnect and
+  lost connection, nothing left on the server (`Test.ScenarioLifecycle.pas`); two open issues
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
