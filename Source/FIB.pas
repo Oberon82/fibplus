@@ -489,15 +489,15 @@ begin
   SetLength(Error.FErrorCodes, Length(Items));
   SetLength(Error.FErrorArguments, Length(Items));
   SetLength(Error.FErrorNumbers, Length(Items));
-  for I := 0 to High(Items) do
+  for I := 0 to Integer(High(Items)) do
     begin
       Error.FErrorCodes[I] := Items[I].Code;
       SetLength(Error.FErrorArguments[I], Length(Items[I].Texts));
-      for J := 0 to High(Items[I].Texts) do
+      for J := 0 to Integer(High(Items[I].Texts)) do
         Error.FErrorArguments[I][J] := DecodeStatusText(PAnsiChar(Items[I].Texts[J]),
           Length(Items[I].Texts[J]), CodePage);
       SetLength(Error.FErrorNumbers[I], Length(Items[I].Numbers));
-      for J := 0 to High(Items[I].Numbers) do
+      for J := 0 to Integer(High(Items[I].Numbers)) do
         Error.FErrorNumbers[I][J] := Items[I].Numbers[J];
     end;
 end;
@@ -559,7 +559,7 @@ begin
   if (ShowIBMessage in IBErrorMessages) then
     begin
       ServerLines := Status.Messages;
-      for I := 0 to High(ServerLines) do
+      for I := 0 to Integer(High(ServerLines)) do
         begin
           if ServerLines[I].SystemText then
             ItemCodePage := FIBCodePageSystem

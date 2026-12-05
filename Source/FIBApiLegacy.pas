@@ -216,8 +216,8 @@ var
   I, J: Integer;
 begin
   Items := Errors;
-  for I := 0 to High(Items) do
-    for J := 0 to High(Codes) do
+  for I := 0 to Integer(High(Items)) do
+    for J := 0 to Integer(High(Codes)) do
       if Items[I].Code = Codes[J] then
         Exit(True);
   Result := False;
@@ -400,7 +400,7 @@ var
   I: Integer;
 begin
   SetLength(Blocks, Length(Parts));
-  for I := 0 to High(Parts) do
+  for I := 0 to Integer(High(Parts)) do
   begin
     Blocks[I].db_handle := (Parts[I].Attachment as IFIBLegacyAttachment).HandlePtr;
     Blocks[I].tpb_length := Parts[I].TPBLength;

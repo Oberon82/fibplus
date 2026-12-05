@@ -457,27 +457,27 @@ var
 begin
   inherited Create;
   Count := SQLDA^.sqld;
-  Builder := Master.getMetadataBuilder(Status, Count);
+  Builder := Master.getMetadataBuilder(Status, Cardinal(Count));
   try
     for I := 0 to Count - 1 do
     begin
       Item := VariableOf(SQLDA, I);
       Kind := Item^.sqltype and not 1;
       // the lowest bit says nullable, as in the XSQLDA
-      Builder.setType(Status, I, Item^.sqltype);
-      Builder.setLength(Status, I, Word(Item^.sqllen));
+      Builder.setType(Status, Cardinal(I), Cardinal(Item^.sqltype));
+      Builder.setLength(Status, Cardinal(I), Word(Item^.sqllen));
       case Kind of
         SQL_TEXT, SQL_VARYING:
-          Builder.setCharSet(Status, I, Word(Item^.sqlsubtype));
+          Builder.setCharSet(Status, Cardinal(I), Word(Item^.sqlsubtype));
         SQL_BLOB:
           begin
-            Builder.setSubType(Status, I, Item^.sqlsubtype);
-            Builder.setCharSet(Status, I, Word(Item^.sqlscale));
+            Builder.setSubType(Status, Cardinal(I), Item^.sqlsubtype);
+            Builder.setCharSet(Status, Cardinal(I), Word(Item^.sqlscale));
           end;
       else
         begin
-          Builder.setSubType(Status, I, Item^.sqlsubtype);
-          Builder.setScale(Status, I, Item^.sqlscale);
+          Builder.setSubType(Status, Cardinal(I), Item^.sqlsubtype);
+          Builder.setScale(Status, Cardinal(I), Item^.sqlscale);
         end;
       end;
     end;
@@ -489,8 +489,8 @@ begin
   SetLength(FNullOffsets, Count);
   for I := 0 to Count - 1 do
   begin
-    FOffsets[I] := FMetadata.getOffset(Status, I);
-    FNullOffsets[I] := FMetadata.getNullOffset(Status, I);
+    FOffsets[I] := FMetadata.getOffset(Status, Cardinal(I));
+    FNullOffsets[I] := FMetadata.getNullOffset(Status, Cardinal(I));
   end;
   SetLength(FData, FMetadata.getMessageLength(Status));
 end;
@@ -513,7 +513,7 @@ var
   I: Integer;
   IsNull: Boolean;
 begin
-  for I := 0 to High(FOffsets) do
+  for I := 0 to Integer(High(FOffsets)) do
   begin
     Item := VariableOf(SQLDA, I);
     IsNull := (Item^.sqltype and 1 = 1) and (Item^.sqlind <> nil) and (Item^.sqlind^ < 0);
@@ -534,7 +534,7 @@ var
   I: Integer;
   Flag: SmallInt;
 begin
-  for I := 0 to High(FOffsets) do
+  for I := 0 to Integer(High(FOffsets)) do
   begin
     if I >= SQLDA^.sqld then
       Break;
@@ -564,44 +564,44 @@ procedure DescribeInto(const Metadata: IMessageMetadata; const Status: IStatus;
         Inc(L);
       end;
     Target[L] := #0;
-    Count := L;
+    Count := Short(L);
   end;
 
 var
   Item: PXSQLVAR;
   I, Count, Kind: Integer;
 begin
-  Count := Metadata.getCount(Status);
-  SQLDA^.sqld := Count;
+  Count := Integer(Metadata.getCount(Status));
+  SQLDA^.sqld := Short(Count);
   if Count > SQLDA^.sqln then
     Count := SQLDA^.sqln;
   for I := 0 to Count - 1 do
   begin
     Item := VariableOf(SQLDA, I);
-    Kind := Integer(Metadata.getType(Status, I)) and not 1;
-    Item^.sqltype := Kind or Ord(Metadata.isNullable(Status, I));
-    Item^.sqllen := Short(Word(Metadata.getLength(Status, I)));
+    Kind := Integer(Metadata.getType(Status, Cardinal(I))) and not 1;
+    Item^.sqltype := Short(Kind or Ord(Metadata.isNullable(Status, Cardinal(I))));
+    Item^.sqllen := Short(Word(Metadata.getLength(Status, Cardinal(I))));
     case Kind of
       SQL_TEXT, SQL_VARYING:
         begin
-          Item^.sqlsubtype := Short(Word(Metadata.getCharSet(Status, I)));
+          Item^.sqlsubtype := Short(Word(Metadata.getCharSet(Status, Cardinal(I))));
           Item^.sqlscale := 0;
         end;
       SQL_BLOB:
         begin
-          Item^.sqlsubtype := Metadata.getSubType(Status, I);
-          Item^.sqlscale := Short(Word(Metadata.getCharSet(Status, I)));
+          Item^.sqlsubtype := Short(Metadata.getSubType(Status, Cardinal(I)));
+          Item^.sqlscale := Short(Word(Metadata.getCharSet(Status, Cardinal(I))));
         end;
     else
       begin
-        Item^.sqlsubtype := Metadata.getSubType(Status, I);
-        Item^.sqlscale := Metadata.getScale(Status, I);
+        Item^.sqlsubtype := Short(Metadata.getSubType(Status, Cardinal(I)));
+        Item^.sqlscale := Short(Metadata.getScale(Status, Cardinal(I)));
       end;
     end;
-    SetName(Metadata.getField(Status, I), Item^.sqlname, Item^.sqlname_length);
-    SetName(Metadata.getRelation(Status, I), Item^.relname, Item^.relname_length);
-    SetName(Metadata.getOwner(Status, I), Item^.ownname, Item^.ownname_length);
-    SetName(Metadata.getAlias(Status, I), Item^.aliasname, Item^.aliasname_length);
+    SetName(Metadata.getField(Status, Cardinal(I)), Item^.sqlname, Item^.sqlname_length);
+    SetName(Metadata.getRelation(Status, Cardinal(I)), Item^.relname, Item^.relname_length);
+    SetName(Metadata.getOwner(Status, Cardinal(I)), Item^.ownname, Item^.ownname_length);
+    SetName(Metadata.getAlias(Status, Cardinal(I)), Item^.aliasname, Item^.aliasname_length);
   end;
 end;
 
@@ -648,7 +648,7 @@ begin
     try
       try
         FSlot^ := Pointer(Provider.attachDatabase(Call.Status, PAnsiChar(DatabaseName),
-          DPBLength, BytePtr(DPB)));
+          Cardinal(DPBLength), BytePtr(DPB)));
       except
         on FbException do ;
       end;
@@ -752,8 +752,8 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Attachment.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
-        BytePtr(Buffer));
+      Attachment.getInfo(Call.Status, Cardinal(Length(Items)), BytePtr(Pointer(Items)),
+        Cardinal(BufferSize), BytePtr(Buffer));
     except
       on FbException do ;
     end;
@@ -813,7 +813,7 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Opened := Attachment.openBlob(Call.Status, Current, ISC_QUADPtr(@ID), Length(BPB),
+      Opened := Attachment.openBlob(Call.Status, Current, ISC_QUADPtr(@ID), Cardinal(Length(BPB)),
         BytePtr(Pointer(BPB)));
     except
       on FbException do ;
@@ -843,7 +843,7 @@ begin
   try
     try
       Created := Attachment.createBlob(Call.Status, Current, ISC_QUADPtr(@BlobID),
-        Length(BPB), BytePtr(Pointer(BPB)));
+        Cardinal(Length(BPB)), BytePtr(Pointer(BPB)));
     except
       on FbException do ;
     end;
@@ -871,8 +871,8 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      ReturnLength := Attachment.getSlice(Call.Status, Current, ISC_QUADPtr(@ID), Length(SDL),
-        BytePtr(PAnsiChar(SDL)), 0, nil, BufferSize, BytePtr(Buffer));
+      ReturnLength := Attachment.getSlice(Call.Status, Current, ISC_QUADPtr(@ID),
+        Cardinal(Length(SDL)), BytePtr(PAnsiChar(SDL)), 0, nil, BufferSize, BytePtr(Buffer));
     except
       on FbException do ;
     end;
@@ -895,7 +895,7 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Attachment.putSlice(Call.Status, Current, ISC_QUADPtr(@ArrayID), Length(SDL),
+      Attachment.putSlice(Call.Status, Current, ISC_QUADPtr(@ArrayID), Cardinal(Length(SDL)),
         BytePtr(PAnsiChar(SDL)), 0, nil, BufferSize, BytePtr(Buffer));
     except
       on FbException do ;
@@ -919,7 +919,7 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Created := FMaster.getUtilInterface().executeCreateDatabase(Call.Status, Length(SQL),
+      Created := FMaster.getUtilInterface().executeCreateDatabase(Call.Status, Cardinal(Length(SQL)),
         PAnsiChar(SQL), Dialect, @IsCreate);
       if Created <> nil then
         FSlot^ := Pointer(Created);
@@ -963,8 +963,8 @@ begin
       Input := NewMessage(FMaster, Call.Status, Params);
       if Input <> nil then
         Input.Load(Params);
-      Next := Attachment.execute(Call.Status, Current, Length(SQL), PAnsiChar(SQL), Dialect,
-        MetadataOf(Input), BufferOf(Input), nil, nil);
+      Next := Attachment.execute(Call.Status, Current, Cardinal(Length(SQL)), PAnsiChar(SQL),
+        Dialect, MetadataOf(Input), BufferOf(Input), nil, nil);
       if Holder <> nil then
         Holder.SetTransaction(Next);
     except
@@ -1031,7 +1031,7 @@ begin
     Exit(Unsupported);
   if Length(Parts) = 0 then
     Exit(Failed(isc_bad_db_handle));
-  for I := 0 to High(Parts) do
+  for I := 0 to Integer(High(Parts)) do
     if AttachmentOf(I) = nil then
       Exit(Failed(isc_bad_db_handle));
   Builder := nil;
@@ -1040,14 +1040,14 @@ begin
   try
     try
       if Length(Parts) = 1 then
-        FSlot^ := Pointer(AttachmentOf(0).startTransaction(Call.Status, Parts[0].TPBLength,
+        FSlot^ := Pointer(AttachmentOf(0).startTransaction(Call.Status, Cardinal(Parts[0].TPBLength),
           BytePtr(Parts[0].TPB)))
       else
       begin
         // a distributed transaction
         Builder := FMaster.getDtc().startBuilder(Call.Status);
-        for I := 0 to High(Parts) do
-          Builder.addWithTpb(Call.Status, AttachmentOf(I), Parts[I].TPBLength,
+        for I := 0 to Integer(High(Parts)) do
+          Builder.addWithTpb(Call.Status, AttachmentOf(I), Cardinal(Parts[I].TPBLength),
             BytePtr(Parts[I].TPB));
         FSlot^ := Pointer(Builder.start(Call.Status));
         // a successful start has disposed of the builder
@@ -1143,8 +1143,8 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Transaction.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
-        BytePtr(Buffer));
+      Transaction.getInfo(Call.Status, Cardinal(Length(Items)), BytePtr(Pointer(Items)),
+        Cardinal(BufferSize), BytePtr(Buffer));
     except
       on FbException do ;
     end;
@@ -1226,7 +1226,7 @@ begin
   else
     Exit(brError);
   end;
-  Count := BytesRead;
+  Count := Word(BytesRead);
 end;
 
 function TFIBOOBlob.Write(Buffer: Pointer; Count: Word): Boolean;
@@ -1260,8 +1260,8 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      FBlob.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
-        BytePtr(Buffer));
+      FBlob.getInfo(Call.Status, Cardinal(Length(Items)), BytePtr(Pointer(Items)),
+        Cardinal(BufferSize), BytePtr(Buffer));
     except
       on FbException do ;
     end;
@@ -1413,7 +1413,7 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      FSlot^ := Pointer(FAttachment.Attachment.prepare(Call.Status, Current, Length(SQL),
+      FSlot^ := Pointer(FAttachment.Attachment.prepare(Call.Status, Current, Cardinal(Length(SQL)),
         PAnsiChar(SQL), Dialect, IStatement.PREPARE_PREFETCH_METADATA));
       if Output <> nil then
         Describe(Call.Status, False, Output);
@@ -1694,8 +1694,8 @@ begin
   FClientLibrary.BeginCall;
   try
     try
-      Statement.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
-        BytePtr(Buffer));
+      Statement.getInfo(Call.Status, Cardinal(Length(Items)), BytePtr(Pointer(Items)),
+        Cardinal(BufferSize), BytePtr(Buffer));
     except
       on FbException do ;
     end;
