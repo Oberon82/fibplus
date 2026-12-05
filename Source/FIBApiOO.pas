@@ -5,11 +5,11 @@
 {  Please see the file License.txt for full license information }
 {***************************************************************}
 
-// FIBApi over the OO API of Firebird 3 and later (Firebird.pas). So far the attachment and
-// the transaction; statements, BLOBs and arrays answer isc_wish_list.
+// FIBApi over the OO API of Firebird 3 and later (Firebird.pas). So far the attachment with
+// its BLOBs and arrays, and the transaction; statements answer isc_wish_list.
 //
-// As the ISC implementation works on a handle which its owner keeps, these work on a slot of
-// the owner: it holds the interface, nil without one.
+// As the ISC implementation works on a handle which its owner keeps, the attachment and the
+// transaction work on a slot of the owner: it holds the interface, nil without one.
 //
 // The outcome of a call goes into the status vector of the calling thread, laid out as the
 // ISC API leaves it, so IFIBApi.Status of the legacy implementation and everything which
@@ -82,6 +82,8 @@ type
     // False with the status set when there is no attachment to call
     function Ready: Boolean;
     function CreateByStatement(const SQL: FIBByteString; Dialect: Word): Boolean;
+    // False with the status set without an attachment or an active transaction
+    function ReadyIn(const Transaction: IFIBApiTransaction; out Current: ITransaction): Boolean;
     function Close(Drop: Boolean): Boolean;
   public
     constructor Create(const ClientLibrary: IFIBClientLibrary; Slot: PPointer);
@@ -125,6 +127,27 @@ type
     function CommitRetaining: Boolean;
     function RollbackRetaining: Boolean;
     function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+  end;
+
+  // Owns its interface: nil once closed or cancelled
+  TFIBOOBlob = class(TInterfacedObject, IFIBApiBlob)
+  private
+    FClientLibrary: IFIBClientLibrary;
+    FMaster: IMaster;
+    FBlob: IBlob;
+    function Ready: Boolean;
+    function EndWork(Keep: Boolean): Boolean;
+  public
+    constructor Create(const ClientLibrary: IFIBClientLibrary; const Master: IMaster;
+      const Blob: IBlob);
+    destructor Destroy; override;
+    function IsOpen: Boolean;
+    function Handle: TISC_BLOB_HANDLE;
+    function Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
+    function Write(Buffer: Pointer; Count: Word): Boolean;
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+    function Close: Boolean;
+    function Cancel: Boolean;
   end;
 
   TFIBOOStatement = class(TInterfacedObject, IFIBApiStatement)
@@ -513,36 +536,129 @@ begin
   end;
 end;
 
+function TFIBOOAttachment.ReadyIn(const Transaction: IFIBApiTransaction;
+  out Current: ITransaction): Boolean;
+begin
+  Current := nil;
+  if not Ready then
+    Exit(False);
+  if Transaction <> nil then
+    Current := (Transaction as IFIBOOTransaction).Transaction;
+  if Current = nil then
+    Result := Failed(isc_bad_trans_handle)
+  else
+    Result := True;
+end;
+
 function TFIBOOAttachment.OpenBlob(const Transaction: IFIBApiTransaction;
   const BlobID: TISC_QUAD; const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current: ITransaction;
+  ID: TISC_QUAD;
+  Opened: IBlob;
 begin
   Blob := nil;
-  Result := Unsupported;
+  if not ReadyIn(Transaction, Current) then
+    Exit(False);
+  ID := BlobID;
+  Opened := nil;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Opened := Attachment.openBlob(Call.Status, Current, ISC_QUADPtr(@ID), Length(BPB),
+        BytePtr(Pointer(BPB)));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+  if Result then
+    Blob := TFIBOOBlob.Create(FClientLibrary, FMaster, Opened);
 end;
 
 function TFIBOOAttachment.CreateBlob(const Transaction: IFIBApiTransaction;
   out BlobID: TISC_QUAD; const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current: ITransaction;
+  Created: IBlob;
 begin
   Blob := nil;
   FillChar(BlobID, SizeOf(BlobID), 0);
-  Result := Unsupported;
+  if not ReadyIn(Transaction, Current) then
+    Exit(False);
+  Created := nil;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Created := Attachment.createBlob(Call.Status, Current, ISC_QUADPtr(@BlobID),
+        Length(BPB), BytePtr(Pointer(BPB)));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+  if Result then
+    Blob := TFIBOOBlob.Create(FClientLibrary, FMaster, Created);
 end;
 
 function TFIBOOAttachment.GetSlice(const Transaction: IFIBApiTransaction;
   const ArrayID: TISC_QUAD; const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer;
   out ReturnLength: Integer): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current: ITransaction;
+  ID: TISC_QUAD;
 begin
   ReturnLength := 0;
-  Result := Unsupported;
+  if not ReadyIn(Transaction, Current) then
+    Exit(False);
+  ID := ArrayID;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      ReturnLength := Attachment.getSlice(Call.Status, Current, ISC_QUADPtr(@ID), Length(SDL),
+        BytePtr(PAnsiChar(SDL)), 0, nil, BufferSize, BytePtr(Buffer));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
 
 function TFIBOOAttachment.PutSlice(const Transaction: IFIBApiTransaction;
   var ArrayID: TISC_QUAD; const SDL: FIBByteString; Buffer: Pointer;
   BufferSize: Integer): Boolean;
+var
+  Call: TFIBOOStatus;
+  Current: ITransaction;
 begin
-  Result := Unsupported;
+  if not ReadyIn(Transaction, Current) then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Attachment.putSlice(Call.Status, Current, ISC_QUADPtr(@ArrayID), Length(SDL),
+        BytePtr(PAnsiChar(SDL)), 0, nil, BufferSize, BytePtr(Buffer));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
 end;
-
 // CREATE DATABASE, which attaches. Anything else needs an attachment
 function TFIBOOAttachment.CreateByStatement(const SQL: FIBByteString; Dialect: Word): Boolean;
 var
@@ -787,6 +903,158 @@ begin
     FClientLibrary.EndCall;
     Result := Call.Finish;
   end;
+end;
+
+// BLOB
+
+constructor TFIBOOBlob.Create(const ClientLibrary: IFIBClientLibrary; const Master: IMaster;
+  const Blob: IBlob);
+begin
+  inherited Create;
+  FClientLibrary := ClientLibrary;
+  FMaster := Master;
+  FBlob := Blob;
+end;
+
+// A BLOB which was neither closed nor cancelled: the client frees what it holds, the
+// outcome is of no interest and the status stays
+destructor TFIBOOBlob.Destroy;
+begin
+  if FBlob <> nil then
+    FBlob.release();
+  inherited Destroy;
+end;
+
+function TFIBOOBlob.IsOpen: Boolean;
+begin
+  Result := FBlob <> nil;
+end;
+
+function TFIBOOBlob.Handle: TISC_BLOB_HANDLE;
+begin
+  Result := nil;
+end;
+
+function TFIBOOBlob.Ready: Boolean;
+begin
+  if FBlob = nil then
+    Result := Failed(isc_bad_segstr_handle)
+  else
+    Result := True;
+end;
+
+function TFIBOOBlob.Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
+var
+  Call: TFIBOOStatus;
+  Outcome: Integer;
+  BytesRead: Cardinal;
+begin
+  Count := 0;
+  if not Ready then
+    Exit(brError);
+  Outcome := IStatus.RESULT_ERROR;
+  BytesRead := 0;
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      Outcome := FBlob.getSegment(Call.Status, Size, Buffer, @BytesRead);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    if not Call.Finish then
+      Outcome := IStatus.RESULT_ERROR;
+  end;
+  case Outcome of
+    IStatus.RESULT_OK:
+      Result := brComplete;
+    IStatus.RESULT_SEGMENT:
+      Result := brPartial;
+    IStatus.RESULT_NO_DATA:
+      Result := brEnd;
+  else
+    Exit(brError);
+  end;
+  Count := BytesRead;
+end;
+
+function TFIBOOBlob.Write(Buffer: Pointer; Count: Word): Boolean;
+var
+  Call: TFIBOOStatus;
+begin
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      FBlob.putSegment(Call.Status, Count, Buffer);
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+end;
+
+function TFIBOOBlob.GetInfo(const Items: TBytes; Buffer: Pointer;
+  BufferSize: Integer): Boolean;
+var
+  Call: TFIBOOStatus;
+begin
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      FBlob.getInfo(Call.Status, Length(Items), BytePtr(Pointer(Items)), BufferSize,
+        BytePtr(Buffer));
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+end;
+
+// A successful close or cancel releases the interface
+function TFIBOOBlob.EndWork(Keep: Boolean): Boolean;
+var
+  Call: TFIBOOStatus;
+begin
+  if not Ready then
+    Exit(False);
+  Call.Start(FMaster);
+  FClientLibrary.BeginCall;
+  try
+    try
+      if Keep then
+        FBlob.close(Call.Status)
+      else
+        FBlob.cancel(Call.Status);
+      FBlob := nil;
+    except
+      on FbException do ;
+    end;
+  finally
+    FClientLibrary.EndCall;
+    Result := Call.Finish;
+  end;
+end;
+
+function TFIBOOBlob.Close: Boolean;
+begin
+  Result := EndWork(True);
+end;
+
+function TFIBOOBlob.Cancel: Boolean;
+begin
+  Result := EndWork(False);
 end;
 
 // Statement

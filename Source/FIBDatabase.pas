@@ -162,8 +162,8 @@ type
   // Which API of the client library a database uses
   TFIBClientAPI = (
     apiLegacy, // the ISC API
-    // the object oriented API of Firebird 3 and later. Statements, BLOBs, arrays, events,
-    // shared handles and encryption keys do not work with it yet
+    // the object oriented API of Firebird 3 and later. Statements, events, shared handles
+    // and encryption keys do not work with it yet
     apiOO
   );
 
