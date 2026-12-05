@@ -85,6 +85,12 @@ type
     [Test]
     procedure MacroDefaultAndValue;
     [Test]
+    procedure ParamsOfAMacroValue;
+    [Test]
+    procedure ParamTakesAnotherVariable;
+    [Test]
+    procedure RepeatedParamTakesAnotherVariable;
+    [Test]
     procedure ConditionsApplyAndCancel;
     [Test]
     procedure WhereAndOrderClauses;
@@ -518,6 +524,64 @@ begin
   Assert.AreEqual(1, Integer(FQuery.Fields[0].AsInteger));
   FQuery.Next;
   Assert.IsTrue(FQuery.Eof);
+end;
+
+procedure TQueryFeatureTests.ParamsOfAMacroValue;
+begin
+  // the parameter of the macro comes before the one written in the text
+  FQuery.SQL.Text := 'SELECT ID FROM ITEMS WHERE @@F%1=1@ AND ID > :LOW ORDER BY ID';
+  FQuery.ParamByName('F').AsString := 'ID < :HIGH';
+  FQuery.ParamByName('HIGH').AsInteger := 3;
+  FQuery.ParamByName('LOW').AsInteger := 1;
+  FQuery.ExecQuery;
+  Assert.AreEqual(2, Integer(FQuery.Fields[0].AsInteger));
+  FQuery.Next;
+  Assert.IsTrue(FQuery.Eof);
+end;
+
+procedure TQueryFeatureTests.ParamTakesAnotherVariable;
+var
+  Target: TFIBQuery;
+begin
+  CreateCopyTable;
+  Target := NewQuery;
+  try
+    Target.SQL.Text := 'INSERT INTO COPIES (ID, TITLE) VALUES (:ID, :TITLE)';
+    Target.Prepare;
+    FQuery.SQL.Text := 'SELECT ID, NAME FROM ITEMS ORDER BY ID';
+    FQuery.ExecQuery;
+    // the last row has a NULL name, after values
+    while not FQuery.Eof do
+    begin
+      Target.ParamByName('ID').AsXSQLVAR := FQuery.FieldByName('ID').AsXSQLVAR;
+      Target.ParamByName('TITLE').AsXSQLVAR := FQuery.FieldByName('NAME').AsXSQLVAR;
+      Target.ExecQuery;
+      FQuery.Next;
+    end;
+  finally
+    Target.Free;
+  end;
+  Assert.AreEqual('3', Value('SELECT COUNT(*) FROM COPIES'));
+  Assert.AreEqual('b', Value('SELECT TITLE FROM COPIES WHERE ID = 2'));
+  Assert.AreEqual('1', Value('SELECT COUNT(*) FROM COPIES WHERE ID = 3 AND TITLE IS NULL'));
+end;
+
+procedure TQueryFeatureTests.RepeatedParamTakesAnotherVariable;
+var
+  Target: TFIBQuery;
+begin
+  Target := NewQuery;
+  try
+    Target.SQL.Text := 'SELECT COUNT(*) FROM ITEMS WHERE NAME = :N OR CODE = :N OR NAME = :N';
+    Target.Prepare;
+    FQuery.SQL.Text := 'SELECT NAME FROM ITEMS WHERE ID = 2';
+    FQuery.ExecQuery;
+    Target.ParamByName('N').AsXSQLVAR := FQuery.Fields[0].AsXSQLVAR;
+    Target.ExecQuery;
+    Assert.AreEqual(1, Integer(Target.Fields[0].AsInteger));
+  finally
+    Target.Free;
+  end;
 end;
 
 procedure TQueryFeatureTests.BatchToQueryWithMappings;
