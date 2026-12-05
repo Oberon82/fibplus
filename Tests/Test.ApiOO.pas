@@ -1,12 +1,12 @@
 unit Test.ApiOO;
 
-// The ground of the implementation over the OO API: the master interface and how its status
-// reaches the status vector
+// The implementation over the OO API: the master interface, how its status reaches the
+// status vector, and components with ClientAPI = apiOO
 
 interface
 
 uses
-  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals;
+  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals, FIBDatabase;
 
 type
   [TestFixture]
@@ -31,6 +31,48 @@ type
     procedure TextsOutliveTheSource;
     [Test]
     procedure LongStatusIsCutBetweenArguments;
+  end;
+
+  // Database stays with the legacy API and checks what OO did
+  [TestFixture]
+  TApiOOComponentTests = class(TDatabaseTestCase)
+  private
+    FOO: TFIBDatabase;
+    FOOTransaction: TFIBTransaction;
+    function NewOODatabase(const Source: TFIBDatabase): TFIBDatabase;
+    procedure OpenWithTable;
+    procedure Insert;
+    function RowCount: string;
+  public
+    [Setup]
+    procedure Setup; override;
+    [TearDown]
+    procedure TearDown; override;
+
+    [Test]
+    procedure OpenAndClose;
+    [Test]
+    procedure DatabaseInfoIsTheSame;
+    [Test]
+    procedure AttachErrorIsReported;
+    [Test]
+    procedure CommitKeepsAndRollbackDrops;
+    [Test]
+    procedure CommitRetainingKeepsTheTransaction;
+    [Test]
+    procedure FailedStatementKeepsTheTransaction;
+    [Test]
+    procedure TransactionOverTwoDatabases;
+    [Test]
+    procedure DifferentAPIsInOneTransactionRaise;
+    [Test]
+    procedure CreateAndDropDatabase;
+    [Test]
+    procedure SessionStatementRunsWithoutTransaction;
+    [Test]
+    procedure KilledAttachmentIsNoticed;
+    [Test]
+    procedure StatementsAreNotSupportedYet;
   end;
 
 implementation
@@ -203,8 +245,236 @@ begin
   Assert.AreEqual(Int64(isc_arg_end), Int64(V^[18]));
 end;
 
+// Components
+
+function TApiOOComponentTests.NewOODatabase(const Source: TFIBDatabase): TFIBDatabase;
+begin
+  Result := TFIBDatabase.Create(nil);
+  Result.DBName := Source.DBName;
+  Result.LibraryName := Source.LibraryName;
+  Result.SQLDialect := 3;
+  Result.DBParams.Assign(Source.DBParams);
+  Result.ClientAPI := apiOO;
+  // reading the server time takes a query
+  Result.SynchronizeTime := False;
+end;
+
+procedure TApiOOComponentTests.Setup;
+begin
+  inherited;
+  FOO := NewOODatabase(Database);
+  FOOTransaction := TFIBTransaction.Create(nil);
+  FOOTransaction.DefaultDatabase := FOO;
+  FOO.DefaultTransaction := FOOTransaction;
+end;
+
+procedure TApiOOComponentTests.TearDown;
+begin
+  try
+    FreeAndNil(FOOTransaction);
+    FreeAndNil(FOO);
+  finally
+    inherited;
+  end;
+end;
+
+procedure TApiOOComponentTests.OpenWithTable;
+begin
+  ExecSQL('create table T (N integer)');
+  FOO.Open;
+end;
+
+procedure TApiOOComponentTests.Insert;
+begin
+  FOOTransaction.ExecSQLImmediate('insert into T values (1)');
+end;
+
+// as another attachment sees it
+function TApiOOComponentTests.RowCount: string;
+begin
+  Result := Database.QueryValueAsStr('select count(*) from T', 0);
+end;
+
+procedure TApiOOComponentTests.OpenAndClose;
+begin
+  FOO.Open;
+  Assert.IsTrue(FOO.Connected, 'connected');
+  Assert.IsTrue(FOO.Handle = nil, 'no ISC handle');
+  Assert.IsTrue(FOO.TestConnected, 'TestConnected');
+  FOO.Close;
+  Assert.IsFalse(FOO.Connected, 'closed');
+  FOO.Open;
+  Assert.IsTrue(FOO.Connected, 'open again');
+end;
+
+procedure TApiOOComponentTests.DatabaseInfoIsTheSame;
+begin
+  FOO.Open;
+  Assert.AreEqual(Database.ServerMajorVersion, FOO.ServerMajorVersion, 'ServerMajorVersion');
+  Assert.AreEqual(Integer(Database.PageSize), Integer(FOO.PageSize), 'PageSize');
+  Assert.IsTrue(FOO.AttachmentID > 0, 'AttachmentID');
+  Assert.IsTrue(FOO.AttachmentID <> Database.AttachmentID, 'its own attachment');
+end;
+
+procedure TApiOOComponentTests.AttachErrorIsReported;
+begin
+  FOO.DBName := Database.DBName + '.missing';
+  Assert.WillRaise(
+    procedure
+    begin
+      FOO.Open;
+    end, EFIBInterBaseError);
+  Assert.IsFalse(FOO.Connected);
+end;
+
+procedure TApiOOComponentTests.CommitKeepsAndRollbackDrops;
+begin
+  OpenWithTable;
+  FOOTransaction.StartTransaction;
+  Assert.IsTrue(FOOTransaction.InTransaction, 'InTransaction');
+  Assert.IsTrue(FOOTransaction.Handle = nil, 'no ISC handle');
+  Assert.IsTrue(FOOTransaction.TransactionID > 0, 'TransactionID');
+  Insert;
+  FOOTransaction.Commit;
+  Assert.IsFalse(FOOTransaction.InTransaction, 'committed');
+  FOOTransaction.StartTransaction;
+  Insert;
+  FOOTransaction.Rollback;
+  Assert.IsFalse(FOOTransaction.InTransaction, 'rolled back');
+  Assert.AreEqual('1', RowCount);
+end;
+
+procedure TApiOOComponentTests.CommitRetainingKeepsTheTransaction;
+begin
+  OpenWithTable;
+  FOOTransaction.StartTransaction;
+  Insert;
+  FOOTransaction.CommitRetaining;
+  Assert.IsTrue(FOOTransaction.InTransaction, 'after CommitRetaining');
+  Assert.AreEqual('1', RowCount, 'committed');
+  Insert;
+  FOOTransaction.RollbackRetaining;
+  Assert.IsTrue(FOOTransaction.InTransaction, 'after RollbackRetaining');
+  FOOTransaction.Commit;
+  Assert.AreEqual('1', RowCount, 'rolled back');
+end;
+
+procedure TApiOOComponentTests.FailedStatementKeepsTheTransaction;
+begin
+  OpenWithTable;
+  FOOTransaction.StartTransaction;
+  Assert.WillRaise(
+    procedure
+    begin
+      FOOTransaction.ExecSQLImmediate('insert into NO_SUCH_TABLE values (1)');
+    end, EFIBInterBaseError);
+  Assert.IsTrue(FOOTransaction.InTransaction);
+  Insert;
+  FOOTransaction.Commit;
+  Assert.AreEqual('1', RowCount);
+end;
+
+procedure TApiOOComponentTests.TransactionOverTwoDatabases;
+var
+  Other, OOOther: TFIBDatabase;
+begin
+  OpenWithTable;
+  Other := NewDatabase;
+  try
+    OOOther := NewOODatabase(Other);
+    try
+      OOOther.Open;
+      FOOTransaction.AddDatabase(OOOther);
+      FOOTransaction.StartTransaction;
+      Assert.IsTrue(FOOTransaction.TransactionID > 0, 'TransactionID');
+      Insert;
+      FOOTransaction.Commit;
+      Assert.IsFalse(FOOTransaction.InTransaction, 'committed');
+      Assert.AreEqual('1', RowCount);
+      FOOTransaction.StartTransaction;
+      Insert;
+      FOOTransaction.Rollback;
+      Assert.AreEqual('1', RowCount, 'rolled back');
+    finally
+      OOOther.Free;
+    end;
+  finally
+    Other.Close;
+    Other.Open;
+    Other.DropDatabase;
+    Other.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.DifferentAPIsInOneTransactionRaise;
+begin
+  FOO.Open;
+  FOOTransaction.AddDatabase(Database);
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        FOOTransaction.StartTransaction;
+      end, EFIBClientError);
+    Assert.IsFalse(FOOTransaction.InTransaction);
+  finally
+    // Database outlives the transaction
+    FreeAndNil(FOOTransaction);
+  end;
+end;
+
+procedure TApiOOComponentTests.CreateAndDropDatabase;
+begin
+  FOO.DBName := Database.DBName + '.oo.fdb';
+  FOO.DBParams.Text :=
+    'USER ' + QuotedStr(Database.ConnectParams.UserName) + sLineBreak +
+    'PASSWORD ' + QuotedStr(Database.ConnectParams.Password) + sLineBreak +
+    'DEFAULT CHARACTER SET UTF8';
+  FOO.CreateDatabase;
+  Assert.IsTrue(FOO.Connected, 'created');
+  Assert.IsTrue(FOO.AttachmentID > 0, 'AttachmentID');
+  FOO.DropDatabase;
+  Assert.IsFalse(FOO.Connected, 'dropped');
+end;
+
+procedure TApiOOComponentTests.SessionStatementRunsWithoutTransaction;
+begin
+  FOO.Open;
+  if not FOO.Capabilities.SessionTimeouts then
+  begin
+    Assert.Pass('needs Firebird 4');
+    Exit;
+  end;
+  FOO.Session.StatementTimeout := 5000;
+  Assert.AreEqual(5000, Integer(FOO.Session.StatementTimeout));
+end;
+
+procedure TApiOOComponentTests.KilledAttachmentIsNoticed;
+begin
+  FOO.Open;
+  Database.Execute(Format('DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = %d',
+    [FOO.AttachmentID]));
+  // the server closes it asynchronously
+  Sleep(500);
+  Assert.IsFalse(FOO.TestConnected);
+  Assert.IsFalse(FOO.Connected);
+end;
+
+// until the OO statement is written
+procedure TApiOOComponentTests.StatementsAreNotSupportedYet;
+begin
+  FOO.Open;
+  Assert.WillRaise(
+    procedure
+    begin
+      FOO.QueryValueAsStr('select 1 from rdb$database', 0);
+    end, EFIBInterBaseError);
+  Assert.IsTrue(FOO.Connected);
+end;
+
 initialization
 
 TDUnitX.RegisterTestFixture(TApiOOTests);
+TDUnitX.RegisterTestFixture(TApiOOComponentTests);
 
 end.
