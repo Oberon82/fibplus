@@ -97,6 +97,12 @@ type
     [Test]
     procedure FieldBlobInfo;
 
+    // The routines which take a BLOB handle, and the filter of BLR to text
+    [Test]
+    procedure HandleRoutinesWriteAndRead;
+    [Test]
+    procedure BlrToTextFilterGivesText;
+
     // Stopped writes
     [Test]
     procedure StoppedFileLoadStoresNoPartialBlob;
@@ -641,6 +647,68 @@ begin
   ID.gds_quad_high := 12345;
   ID.gds_quad_low := 67890;
   Assert.IsFalse(BlobExist(Database.ClientLibrary, Database.Handle, Transaction.Handle, ID));
+end;
+
+procedure TBlobTests.HandleRoutinesWriteAndRead;
+var
+  Data, Loaded: TBytes;
+  ID: TISC_QUAD;
+  Handle: TISC_BLOB_HANDLE;
+  Buffer: PAnsiChar;
+  NumSegments, MaxSegmentSize, TotalSize, Size: Integer;
+  BlobType: SmallInt;
+begin
+  Data := Pattern(BigSize);
+  Handle := nil;
+  Assert.AreEqual(0, Integer(Database.ClientLibrary.isc_create_blob2(StatusVector, @Database.Handle,
+    @Transaction.Handle, @Handle, @ID, 0, nil)), 'create');
+  WriteBlob(Database.ClientLibrary, @Handle, PAnsiChar(@Data[0]), Length(Data));
+  Assert.AreEqual(0, Integer(Database.ClientLibrary.isc_close_blob(StatusVector, @Handle)), 'close');
+
+  Assert.AreEqual(0, Integer(Database.ClientLibrary.isc_open_blob2(StatusVector, @Database.Handle,
+    @Transaction.Handle, @Handle, @ID, 0, nil)), 'open');
+  try
+    GetBlobInfo(Database.ClientLibrary, @Handle, NumSegments, MaxSegmentSize, TotalSize, BlobType);
+    Assert.AreEqual(BigSize, TotalSize);
+    Assert.IsTrue(NumSegments > 1, 'segments');
+    Size := TotalSize;
+    GetMem(Buffer, Size);
+    try
+      ReadBlob(Database.ClientLibrary, @Handle, Buffer, Size);
+      SetLength(Loaded, Size);
+      Move(Buffer^, Loaded[0], Size);
+    finally
+      FreeMem(Buffer);
+    end;
+    CheckBytes(Data, Loaded);
+  finally
+    Database.ClientLibrary.isc_close_blob(StatusVector, @Handle);
+  end;
+end;
+
+procedure TBlobTests.BlrToTextFilterGivesText;
+var
+  Stream: TFIBBlobStream;
+  Text: string;
+begin
+  ExecSQL('CREATE PROCEDURE P_BLR RETURNS (N INTEGER) AS BEGIN N = 1; SUSPEND; END');
+  Database.UseBlrToTextFilter := True;
+  Transaction.StartTransaction;
+  FQuery.SQL.Text := 'SELECT RDB$PROCEDURE_BLR FROM RDB$PROCEDURES WHERE RDB$PROCEDURE_NAME = ''P_BLR''';
+  FQuery.ExecQuery;
+  Stream := TFIBBlobStream.CreateNew(0, nil);
+  try
+    Stream.Database := Database;
+    Stream.Transaction := Transaction;
+    Stream.BlobSubType := isc_blob_blr;
+    Stream.Mode := bmRead;
+    Stream.BlobID := FQuery.Fields[0].AsQuad;
+    Text := string(Stream.AsString);
+    Assert.IsTrue(Stream.Handle = nil, 'the BLOB is closed');
+  finally
+    Stream.Free;
+  end;
+  Assert.Contains(Text, 'blr_');
 end;
 
 procedure TBlobTests.FieldBlobInfo;
