@@ -6,7 +6,7 @@ unit Test.ApiOO;
 interface
 
 uses
-  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals, FIBDatabase;
+  System.SysUtils, DUnitX.TestFramework, Test.Support, ib_externals, ibase, FIBDatabase;
 
 type
   [TestFixture]
@@ -43,6 +43,8 @@ type
     procedure OpenWithTable;
     procedure Insert;
     function RowCount: string;
+    // the ID of the BLOB or array which the SQL selects, as the legacy API reads it
+    function SelectID(const SQL: string): TISC_QUAD;
   public
     [Setup]
     procedure Setup; override;
@@ -72,13 +74,26 @@ type
     [Test]
     procedure KilledAttachmentIsNoticed;
     [Test]
+    procedure BlobInSegments;
+    [Test]
+    procedure CancelledAndClosedBlob;
+    [Test]
+    procedure BlobOfTheLegacyApiIsRead;
+    [Test]
+    procedure BlobStreamsOfFiles;
+    [Test]
+    procedure ArrayOfTheLegacyApiIsRead;
+    [Test]
+    procedure ArrayIsWritten;
+    [Test]
     procedure StatementsAreNotSupportedYet;
   end;
 
 implementation
 
 uses
-  Firebird, FIB, FIBApi, FIBApiLegacy, FIBApiOO, ibase;
+  System.Classes, System.IOUtils, System.Variants, Data.DB, Firebird, FIB, FIBApi, FIBApiLegacy,
+  FIBApiOO, FIBMiscellaneous, FIBArray, FIBQuery;
 
 const
   // any two error codes
@@ -458,6 +473,278 @@ begin
   Sleep(500);
   Assert.IsFalse(FOO.TestConnected);
   Assert.IsFalse(FOO.Connected);
+end;
+
+function TApiOOComponentTests.SelectID(const SQL: string): TISC_QUAD;
+var
+  Query: TFIBQuery;
+begin
+  Query := TFIBQuery.Create(nil);
+  try
+    Query.Database := Database;
+    Query.Transaction := Transaction;
+    Query.SQL.Text := SQL;
+    if not Transaction.Active then
+      Transaction.StartTransaction;
+    Query.ExecQuery;
+    Result := Query.Fields[0].AsQuad;
+    Query.Close;
+    Transaction.Commit;
+  finally
+    Query.Free;
+  end;
+end;
+
+function Pattern(Size: Integer): TBytes;
+var
+  I: Integer;
+begin
+  SetLength(Result, Size);
+  for I := 0 to Size - 1 do
+    Result[I] := Byte(I * 7 + I div 251);
+end;
+
+procedure TApiOOComponentTests.BlobInSegments;
+var
+  Blob: IFIBApiBlob;
+  ID: TISC_QUAD;
+  Data: TBytes;
+  Buffer: array [0 .. 299] of Byte;
+  Count: Word;
+  Info: array [0 .. 63] of Byte;
+  NumSegments, MaxSegmentSize, TotalSize: Long;
+  BlobType: Short;
+begin
+  FOO.Open;
+  FOOTransaction.StartTransaction;
+  Data := Pattern(300);
+  Assert.IsTrue(FOO.ApiAttachment.CreateBlob(FOOTransaction.ApiTransaction, ID, nil, Blob),
+    'create');
+  Assert.IsTrue(Blob.IsOpen, 'open');
+  Assert.IsTrue(Blob.Handle = nil, 'no ISC handle');
+  Assert.IsTrue(Blob.Write(@Data[0], 100), 'first segment');
+  Assert.IsTrue(Blob.Write(@Data[100], 200), 'second segment');
+  Assert.IsTrue(Blob.Close, 'close');
+  Assert.IsFalse(Blob.IsOpen, 'closed');
+
+  Assert.IsTrue(FOO.ApiAttachment.OpenBlob(FOOTransaction.ApiTransaction, ID, nil, Blob),
+    'open for reading');
+  ReadBlobInfo(FOO.ClientLibrary, Blob, NumSegments, MaxSegmentSize, TotalSize, BlobType);
+  Assert.AreEqual(2, Integer(NumSegments), 'segments');
+  Assert.AreEqual(200, Integer(MaxSegmentSize), 'largest segment');
+  Assert.AreEqual(300, Integer(TotalSize), 'size');
+
+  Assert.IsTrue(Blob.Read(@Buffer[0], 60, Count) = brPartial, 'part of the first');
+  Assert.AreEqual(60, Integer(Count));
+  Assert.IsTrue(Blob.Read(@Buffer[60], 100, Count) = brComplete, 'rest of the first');
+  Assert.AreEqual(40, Integer(Count));
+  Assert.IsTrue(Blob.Read(@Buffer[100], 200, Count) = brComplete, 'second');
+  Assert.AreEqual(200, Integer(Count));
+  Assert.IsTrue(Blob.Read(@Info[0], SizeOf(Info), Count) = brEnd, 'end');
+  Assert.AreEqual(0, Integer(Count));
+  Assert.IsTrue(CompareMem(@Buffer[0], @Data[0], Length(Data)), 'content');
+  Assert.IsTrue(Blob.Close, 'close after reading');
+end;
+
+procedure TApiOOComponentTests.CancelledAndClosedBlob;
+var
+  Blob: IFIBApiBlob;
+  ID: TISC_QUAD;
+  Data: Byte;
+  Count: Word;
+  Status: IFIBApiStatus;
+begin
+  FOO.Open;
+  FOOTransaction.StartTransaction;
+  Data := 1;
+  Assert.IsTrue(FOO.ApiAttachment.CreateBlob(FOOTransaction.ApiTransaction, ID, nil, Blob));
+  Assert.IsTrue(Blob.Write(@Data, 1), 'write');
+  Assert.IsTrue(Blob.Cancel, 'cancel');
+  Assert.IsFalse(Blob.IsOpen);
+
+  Assert.IsTrue(Blob.Read(@Data, 1, Count) = brError, 'read after cancel');
+  Status := FOO.Api.Status;
+  Assert.IsTrue(Status.HasError, 'HasError');
+  // an unwritten ID
+  FillChar(ID, SizeOf(ID), $55);
+  Assert.IsFalse(FOO.ApiAttachment.OpenBlob(FOOTransaction.ApiTransaction, ID, nil, Blob));
+  Assert.IsTrue(Blob = nil);
+  Assert.IsTrue(Status.HasError, 'HasError of a wrong ID');
+
+  // a BLOB which is dropped without closing it
+  Assert.IsTrue(FOO.ApiAttachment.CreateBlob(FOOTransaction.ApiTransaction, ID, nil, Blob));
+  Blob := nil;
+  FOOTransaction.Commit;
+end;
+
+procedure TApiOOComponentTests.BlobOfTheLegacyApiIsRead;
+var
+  Query: TFIBQuery;
+  Data: TBytes;
+  Source, Loaded: TBytesStream;
+  Stream: TFIBBlobStream;
+begin
+  ExecSQL('create table B (D blob sub_type 0)');
+  Data := Pattern(200000);
+  Source := TBytesStream.Create(Data);
+  try
+    Query := TFIBQuery.Create(nil);
+    try
+      Query.Database := Database;
+      Query.Transaction := Transaction;
+      Query.SQL.Text := 'insert into B values (:D)';
+      Transaction.StartTransaction;
+      Query.ParamByName('D').LoadFromStream(Source);
+      Query.ExecQuery;
+      Transaction.Commit;
+    finally
+      Query.Free;
+    end;
+  finally
+    Source.Free;
+  end;
+
+  FOO.Open;
+  FOOTransaction.StartTransaction;
+  Loaded := TBytesStream.Create;
+  try
+    Stream := TFIBBlobStream.CreateNew(0, nil);
+    try
+      Stream.Database := FOO;
+      Stream.Transaction := FOOTransaction;
+      Stream.Mode := bmRead;
+      Stream.BlobID := SelectID('select D from B');
+      Stream.SaveToStream(Loaded);
+    finally
+      Stream.Free;
+    end;
+    Assert.AreEqual(Length(Data), Integer(Loaded.Size));
+    Assert.IsTrue(CompareMem(Loaded.Memory, @Data[0], Length(Data)), 'content');
+  finally
+    Loaded.Free;
+  end;
+end;
+
+procedure TApiOOComponentTests.BlobStreamsOfFiles;
+var
+  Data: TBytes;
+  Source, Target: string;
+  Stream: TFIBBlobStream;
+begin
+  FOO.Open;
+  FOOTransaction.StartTransaction;
+  Data := Pattern(200000);
+  Source := TPath.GetTempFileName;
+  Target := TPath.GetTempFileName;
+  try
+    TFile.WriteAllBytes(Source, Data);
+    Stream := TFIBBlobStream.CreateNew(0, nil);
+    try
+      Stream.Database := FOO;
+      Stream.Transaction := FOOTransaction;
+      Stream.Mode := bmReadWrite;
+      Stream.FileToBlob(Source);
+      Stream.BlobToFile(Target);
+    finally
+      Stream.Free;
+    end;
+    Data := TFile.ReadAllBytes(Target);
+    Assert.AreEqual(200000, Integer(Length(Data)));
+    Assert.IsTrue(CompareMem(@Data[0], @Pattern(200000)[0], Length(Data)), 'content');
+  finally
+    TFile.Delete(Source);
+    TFile.Delete(Target);
+  end;
+end;
+
+// TFIBArray reads the metadata of the column through Database, as queries are not there yet
+procedure TApiOOComponentTests.ArrayOfTheLegacyApiIsRead;
+var
+  ID: TISC_QUAD;
+  Info: TFIBArray;
+  Buffer: TBytes;
+  Value: Variant;
+  Query: TFIBQuery;
+begin
+  ExecSQL('create table A (N integer[1:3])');
+  ExecSQL('insert into A values (null)');
+  // it reads the metadata in this transaction
+  Transaction.StartTransaction;
+  Info := TFIBArray.Create(Database, Transaction, 'A', 'N');
+  try
+    SetLength(Buffer, Info.ArraySize);
+    PInteger(@Buffer[0])^ := 11;
+    PInteger(@Buffer[4])^ := 22;
+    PInteger(@Buffer[8])^ := 33;
+    FillChar(ID, SizeOf(ID), 0);
+    Info.PutSlice(PAnsiChar(@Buffer[0]), ID, Database.ApiAttachment, Transaction.ApiTransaction);
+    Query := TFIBQuery.Create(nil);
+    try
+      Query.Database := Database;
+      Query.Transaction := Transaction;
+      Query.SQL.Text := 'update A set N = :N';
+      Query.ParamByName('N').AsQuad := ID;
+      Query.ExecQuery;
+      Transaction.Commit;
+    finally
+      Query.Free;
+    end;
+
+    FOO.Open;
+    FOOTransaction.StartTransaction;
+    ID := SelectID('select N from A');
+    FillChar(Buffer[0], Length(Buffer), 0);
+    Assert.AreEqual(Info.ArraySize, Info.GetSlice(@ID, PAnsiChar(@Buffer[0]),
+      FOO.ApiAttachment, FOOTransaction.ApiTransaction));
+    Value := Info.BufferToVariant(PAnsiChar(@Buffer[0]));
+    Assert.AreEqual(11, Integer(Value[1]));
+    Assert.AreEqual(33, Integer(Value[3]));
+  finally
+    Info.Free;
+  end;
+end;
+
+// What was written can be checked only after a statement has stored it: the server does not
+// read an array which is not in a row yet, whichever API wrote it
+procedure TApiOOComponentTests.ArrayIsWritten;
+var
+  ID: TISC_QUAD;
+  Info: TFIBArray;
+  Written, Loaded: TBytes;
+begin
+  ExecSQL('create table A (N integer[1:3])');
+  // it reads the metadata in this transaction
+  Transaction.StartTransaction;
+  Info := TFIBArray.Create(Database, Transaction, 'A', 'N');
+  try
+    FOO.Open;
+    FOOTransaction.StartTransaction;
+    SetLength(Written, Info.ArraySize);
+    PInteger(@Written[0])^ := 1;
+    PInteger(@Written[4])^ := 2;
+    PInteger(@Written[8])^ := 3;
+    FillChar(ID, SizeOf(ID), 0);
+    Info.PutSlice(PAnsiChar(@Written[0]), ID, FOO.ApiAttachment, FOOTransaction.ApiTransaction);
+    Assert.IsTrue((ID.gds_quad_high <> 0) or (ID.gds_quad_low <> 0), 'ID');
+    SetLength(Loaded, Info.ArraySize);
+    Assert.WillRaise(
+      procedure
+      begin
+        Info.GetSlice(@ID, PAnsiChar(@Loaded[0]), FOO.ApiAttachment,
+          FOOTransaction.ApiTransaction);
+      end, EFIBInterBaseError, 'OO');
+
+    FillChar(ID, SizeOf(ID), 0);
+    Info.PutSlice(PAnsiChar(@Written[0]), ID, Database.ApiAttachment, Transaction.ApiTransaction);
+    Assert.WillRaise(
+      procedure
+      begin
+        Info.GetSlice(@ID, PAnsiChar(@Loaded[0]), Database.ApiAttachment,
+          Transaction.ApiTransaction);
+      end, EFIBInterBaseError, 'legacy');
+  finally
+    Info.Free;
+  end;
 end;
 
 // until the OO statement is written
