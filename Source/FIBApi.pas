@@ -9,9 +9,8 @@
 // One implementation will use the ISC API (IFIBClientLibrary), a later one the object
 // oriented API of Firebird 3.
 //
-// So far the errors and warnings go through it (FIBApiLegacy). BLOBs and array slices are
-// declared but not used yet, attachments and transactions have only what those need, statements
-// are not here yet.
+// So far errors, warnings, BLOBs and array slices go through it (FIBApiLegacy). Attachments
+// and transactions have only what those need, statements are not here yet.
 //
 // Rules for all of it:
 //   - No method raises for an error of the server or the client library. It returns False
@@ -92,6 +91,8 @@ type
     ['{A2C84E19-5F30-4D8B-86A1-7B3D0E9C5214}']
     // False after Close or Cancel has succeeded
     function IsOpen: Boolean;
+    // The handle of the ISC API while open, nil for another API
+    function Handle: TISC_BLOB_HANDLE;
     // Count is the number of bytes put in Buffer, valid except for brError
     function Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
     // Adds one segment
@@ -131,6 +132,18 @@ type
     function VaxInteger(Buffer: Pointer; Length: Word): Long;
   end;
 
+// The result of a method of these interfaces as the error code which the Call methods of
+// the components take: 0 for success
+function FIBApiCode(Success: Boolean): ISC_STATUS;
+
 implementation
+
+function FIBApiCode(Success: Boolean): ISC_STATUS;
+begin
+  if Success then
+    Result := 0
+  else
+    Result := 1;
+end;
 
 end.

@@ -755,7 +755,7 @@ implementation
 
 uses
   FIBMiscellaneous, StrUtil,
-  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets
+  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets, FIBApi, FIBApiLegacy
   // Added uses
 {$IFNDEF NO_MONITOR}
   , FIBSQLMonitor
@@ -815,7 +815,7 @@ end;
 procedure TFIBXSQLVAR.Assign(Source: TFIBXSQLVAR);
 var
   szBuff: PAnsiChar;
-  s_bhandle, d_bhandle: TISC_BLOB_HANDLE;
+  SourceBlob, DestBlob: IFIBApiBlob;
   bSourceBlob, bDestBlob: Boolean;
   iSegs, iMaxSeg, iSize: Long;
   iBlobType: Short;
@@ -833,8 +833,6 @@ begin
   DestSQLType := FXSQLVAR^.SQLType and (not 1);
   bSourceBlob := SrcSQLType = SQL_BLOB;
   bDestBlob := True;
-  s_bhandle := nil;
-  d_bhandle := nil;
   try
     if (Source.IsNull) then
     begin
@@ -889,37 +887,38 @@ begin
     if bSourceBlob then
     begin
       // read the blob
-      Source.FQuery.Call(Source.FQuery.Database.ClientLibrary.isc_open_blob2
-        (StatusVector, Source.FQuery.DBHandle, Source.FQuery.TRHandle,
-        @s_bhandle, PISC_QUAD(Source.FXSQLVAR.sqldata), 0, nil), True);
+      Source.FQuery.Call(FIBApiCode(FIBLegacyAttachment(Source.FQuery.Database.ClientLibrary,
+        Source.FQuery.DBHandle).OpenBlob(FIBLegacyTransaction(Source.FQuery.TRHandle),
+        PISC_QUAD(Source.FXSQLVAR.sqldata)^, nil, SourceBlob)), True);
       with Source.FQuery, Source.FQuery.Database do
         try
-          GetBlobInfo(ClientLibrary, @s_bhandle, iSegs, iMaxSeg, iSize, iBlobType);
+          ReadBlobInfo(ClientLibrary, SourceBlob, iSegs, iMaxSeg, iSize, iBlobType);
           szBuff := nil;
           FIBAlloc(szBuff, 0, iSize);
-          ReadBlob(ClientLibrary, @s_bhandle, szBuff, iSize);
+          ReadBlobData(ClientLibrary, SourceBlob, szBuff, iSize);
           if (not bDestBlob) // avoid
             or (FXSQLVAR^.SQLSubtype <> Source.FXSQLVAR^.SQLSubtype) then
             IBFilterBuffer(Database, szBuff, iSize, Source.FXSQLVAR^.SQLSubtype, False);
 
         finally
-          Source.FQuery.Call(ClientLibrary.isc_close_blob(StatusVector, @s_bhandle), True);
+          Source.FQuery.Call(FIBApiCode(SourceBlob.Close), True);
         end;
     end;
 
     if bDestBlob then
     begin
       // write the blob
-      FQuery.Call(FQuery.Database.ClientLibrary.isc_create_blob2(StatusVector,
-        FQuery.DBHandle, FQuery.TRHandle, @d_bhandle, PISC_QUAD(FXSQLVAR.sqldata), 0, nil), True);
+      FQuery.Call(FIBApiCode(FIBLegacyAttachment(FQuery.Database.ClientLibrary,
+        FQuery.DBHandle).CreateBlob(FIBLegacyTransaction(FQuery.TRHandle),
+        PISC_QUAD(FXSQLVAR.sqldata)^, nil, DestBlob)), True);
       try
         if (not bSourceBlob) // avoid conversation
           or (FXSQLVAR^.SQLSubtype <> Source.FXSQLVAR^.SQLSubtype) then
           IBFilterBuffer(FQuery.Database, szBuff, iSize, Source.FXSQLVAR^.SQLSubtype, True);
-        WriteBlob(FQuery.Database.ClientLibrary, @d_bhandle, szBuff, iSize);
+        WriteBlobData(FQuery.Database.ClientLibrary, DestBlob, szBuff, iSize);
         IsNull := False;
       finally
-        FQuery.Call(FQuery.Database.ClientLibrary.isc_close_blob(StatusVector, @d_bhandle), True);
+        FQuery.Call(FIBApiCode(DestBlob.Close), True);
       end;
     end
     else

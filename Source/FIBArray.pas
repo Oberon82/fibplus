@@ -72,7 +72,7 @@ type
     function ReadSlice(ID: PISC_QUAD; const SDL: AnsiString; Buffer: PAnsiChar;
       BufferSize: Integer; DBHandle: PISC_DB_HANDLE;
       TRHandle: PISC_TR_HANDLE): Integer;
-    procedure CheckStatus(Status: ISC_STATUS);
+    procedure CheckStatus(Success: Boolean);
     function GetDimensionCount: Integer;
     function GetDimension(Index: Integer): TISC_ARRAY_BOUND;
     function GetArraySize: Integer;
@@ -120,7 +120,7 @@ implementation
 
 {$IFDEF SUPPORT_ARRAY_FIELD}
 uses
-  StrUtil, Math, FMTBcd, FIBTypes, FIBQuery, FIBCharSets;
+  StrUtil, Math, FMTBcd, FIBTypes, FIBQuery, FIBCharSets, FIBApiLegacy;
 
 const
   // ISC_DATE 0 (1858-11-17) as TTimeStamp.Date
@@ -803,9 +803,9 @@ begin
   WriteElement(Value, Buffer + ElementOffset(Indexes));
 end;
 
-procedure TFIBArray.CheckStatus(Status: ISC_STATUS);
+procedure TFIBArray.CheckStatus(Success: Boolean);
 begin
-  if Status > 0 then
+  if not Success then
     IbError(FDatabase.ClientLibrary, Self);
 end;
 
@@ -814,11 +814,10 @@ function TFIBArray.ReadSlice(ID: PISC_QUAD; const SDL: AnsiString;
   Buffer: PAnsiChar; BufferSize: Integer; DBHandle: PISC_DB_HANDLE;
   TRHandle: PISC_TR_HANDLE): Integer;
 var
-  ReturnLength: ISC_LONG;
+  ReturnLength: Integer;
 begin
-  ReturnLength := 0;
-  CheckStatus(FDatabase.ClientLibrary.isc_get_slice(StatusVector, DBHandle,
-    TRHandle, ID, Short(Length(SDL)), PAnsiChar(SDL), 0, nil, BufferSize, Pointer(Buffer), @ReturnLength));
+  CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).GetSlice(
+    FIBLegacyTransaction(TRHandle), ID^, SDL, Buffer, BufferSize, ReturnLength));
   Result := ReturnLength;
 end;
 
@@ -833,8 +832,8 @@ begin
   // for that ID (Firebird keeps it until the transaction ends)
   ID.gds_quad_high := 0;
   ID.gds_quad_low := 0;
-  CheckStatus(FDatabase.ClientLibrary.isc_put_slice(StatusVector, DBHandle,
-    TRHandle, @ID, Short(Length(FArraySDL)), PAnsiChar(FArraySDL), 0, nil, ArraySize, Pointer(Buffer)));
+  CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).PutSlice(
+    FIBLegacyTransaction(TRHandle), ID, FArraySDL, Buffer, ArraySize));
 end;
 
 function TFIBArray.GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;

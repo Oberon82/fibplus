@@ -24,7 +24,7 @@ uses
   Windows, // For Inline functions
 {$ENDIF}
   SysUtils, SyncObjs, Classes, ibase, IB_Intf, IB_Externals,
-  DB, FIB, FIBDatabase, FIBQuery, StdFuncs, IB_ErrorCodes, FIBPlatforms
+  DB, FIB, FIBDatabase, FIBQuery, StdFuncs, IB_ErrorCodes, FIBPlatforms, FIBApi
 {$IFDEF SUPPORT_ARRAY_FIELD}, FIBArray{$ENDIF};
 
 const
@@ -114,7 +114,8 @@ type
     FBlobNumSegments: Long;
     FBlobType: Short; // 0 = segmented, 1 = streamed.
     FBlobSubType: Long;
-    FBlobHandle: TISC_BLOB_HANDLE;
+    // open while a value is read or written
+    FBlob: IFIBApiBlob;
     FTableName: string;
     FFieldName: string;
     FKeyValues: TFIBVariantArray;
@@ -123,6 +124,8 @@ type
     function GetRecKeyValuesAsStr: string;
     // InternalSetCharSet, else the attachment charset
     function BlobCodePage: Word;
+    function ApiAttachment: IFIBApiAttachment;
+    function GetHandle: TISC_BLOB_HANDLE;
   protected
     procedure Load(CallBack: TFIBBlobProgressEvent); override;
     procedure Store(CallBack: TFIBBlobProgressEvent); override;
@@ -150,8 +153,8 @@ type
     // For big blobs
     function FileToBlob(const FileName: string; CallBack: TFIBBlobProgressEvent = nil): TISC_QUAD;
     procedure BlobToFile(const FileName: string; CallBack: TFIBBlobProgressEvent = nil);
-    property Handle: TISC_BLOB_HANDLE read FBlobHandle;
-    property BlobHandle: TISC_BLOB_HANDLE read FBlobHandle;
+    property Handle: TISC_BLOB_HANDLE read GetHandle;
+    property BlobHandle: TISC_BLOB_HANDLE read GetHandle;
     property BlobMaxSegmentSize: Long read FBlobMaxSegmentSize;
     property BlobNumSegments: Long read FBlobNumSegments;
     property BlobSize: Long read FDataSize;
@@ -195,6 +198,14 @@ procedure ReadBlob(ClientLibrary: IFIBClientLibrary;
 procedure WriteBlob(ClientLibrary: IFIBClientLibrary;
   hBlobHandle: PISC_BLOB_HANDLE; Buffer: PAnsiChar; BlobSize: Long;
   CallBack: TFIBBlobProgressEvent = nil);
+
+// The same for a BLOB opened through FIBApi; ClientLibrary raises its errors
+procedure ReadBlobInfo(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  var NumSegments, MaxSegmentSize, TotalSize: Long; var BlobType: Short);
+procedure ReadBlobData(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  var Buffer: PAnsiChar; var BlobSize: Long; CallBack: TFIBBlobProgressEvent = nil);
+procedure WriteBlobData(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  Buffer: PAnsiChar; BlobSize: Long; CallBack: TFIBBlobProgressEvent = nil);
 
 function BlobExist(ClientLibrary: IFIBClientLibrary; DBHandle: TISC_DB_HANDLE; TRHandle: TISC_TR_HANDLE; blob_id: TISC_QUAD): Boolean;
 
@@ -294,7 +305,7 @@ type
 implementation
 
 uses
-  StrUtil, FIBDataSet, IBBlobFilter, FIBConsts, FIBCharSets
+  StrUtil, FIBDataSet, IBBlobFilter, FIBConsts, FIBCharSets, FIBApiLegacy
 {$IFDEF MACOS}
     , Posix.Unistd
 {$ENDIF}
@@ -452,7 +463,7 @@ end;
 
 function GetBlobInfoRec(DB: TFIBDatabase; TR: TFIBTransaction; blob_id: TISC_QUAD; var Success: Boolean): TFIBBlobInfo;
 var
-  BlobHandle: TISC_BLOB_HANDLE;
+  Blob: IFIBApiBlob;
 begin
   if not Assigned(DB) or not Assigned(TR) or not TR.Active then
   begin
@@ -462,13 +473,13 @@ begin
   if not Assigned(DB.ClientLibrary) then
     raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['GetBlobInfo']));
 
-  BlobHandle := nil;
-  Success := DB.ClientLibrary.isc_open_blob2(StatusVector, @DB.Handle, @TR.Handle, @BlobHandle, @blob_id, 0, nil) = 0;
+  Success := FIBLegacyAttachment(DB.ClientLibrary, @DB.Handle).OpenBlob(
+    FIBLegacyTransaction(@TR.Handle), blob_id, nil, Blob);
   if Success then
     with Result do
     begin
-      GetBlobInfo(DB.ClientLibrary, @BlobHandle, NumSegments, MaxSegmentSize, TotalSize, BlobType);
-      DB.ClientLibrary.isc_close_blob(StatusVector, @BlobHandle)
+      ReadBlobInfo(DB.ClientLibrary, Blob, NumSegments, MaxSegmentSize, TotalSize, BlobType);
+      Blob.Close;
     end
   else
     FillChar(Result, SizeOf(Result), 0);
@@ -477,43 +488,52 @@ end;
 procedure GetBlobInfo(ClientLibrary: IFIBClientLibrary;
   hBlobHandle: PISC_BLOB_HANDLE; var NumSegments, MaxSegmentSize,
   TotalSize: Long; var BlobType: Short);
+begin
+  if not Assigned(ClientLibrary) then
+    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['GetBlobInfo']));
+  ReadBlobInfo(ClientLibrary, FIBLegacyBlob(ClientLibrary, hBlobHandle),
+    NumSegments, MaxSegmentSize, TotalSize, BlobType);
+end;
+
+procedure ReadBlobInfo(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  var NumSegments, MaxSegmentSize, TotalSize: Long; var BlobType: Short);
 var
-  items: array [0 .. 3] of AnsiChar;
+  Api: IFIBApi;
+  items: TBytes;
   results: array [0 .. 99] of AnsiChar;
   i: Integer;
   item_length: Short;
   item: Integer;
 begin
-  if not Assigned(ClientLibrary) then
-    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['GetBlobInfo']));
+  SetLength(items, 4);
+  items[0] := isc_info_blob_num_segments;
+  items[1] := isc_info_blob_max_segment;
+  items[2] := isc_info_blob_total_length;
+  items[3] := isc_info_blob_type;
 
-  items[0] := AnsiChar(isc_info_blob_num_segments);
-  items[1] := AnsiChar(isc_info_blob_max_segment);
-  items[2] := AnsiChar(isc_info_blob_total_length);
-  items[3] := AnsiChar(isc_info_blob_type);
-
-  if ClientLibrary.isc_blob_info(StatusVector, hBlobHandle, 4, @items[0], SizeOf(results), @results[0]) > 0 then
+  if not Blob.GetInfo(items, @results[0], SizeOf(results)) then
     IBError(ClientLibrary, nil);
 
+  Api := FIBLegacyApi(ClientLibrary);
   i := 0;
   while (i < SizeOf(results)) and (results[i] <> AnsiChar(isc_info_end)) do
   begin
     item := Integer(results[i]);
     Inc(i);
-    item_length := Short(ClientLibrary.isc_vax_integer(@results[i], 2));
+    item_length := Short(Api.VaxInteger(@results[i], 2));
     Inc(i, 2);
     case item of
-      isc_info_blob_num_segments: NumSegments := ClientLibrary.isc_vax_integer(@results[i], item_length);
-      isc_info_blob_max_segment: MaxSegmentSize := ClientLibrary.isc_vax_integer(@results[i], item_length);
-      isc_info_blob_total_length: TotalSize := ClientLibrary.isc_vax_integer(@results[i], item_length);
-      isc_info_blob_type: BlobType := Short(ClientLibrary.isc_vax_integer(@results[i], item_length));
+      isc_info_blob_num_segments: NumSegments := Api.VaxInteger(@results[i], item_length);
+      isc_info_blob_max_segment: MaxSegmentSize := Api.VaxInteger(@results[i], item_length);
+      isc_info_blob_total_length: TotalSize := Api.VaxInteger(@results[i], item_length);
+      isc_info_blob_type: BlobType := Short(Api.VaxInteger(@results[i], item_length));
     end;
     Inc(i, item_length);
   end;
 end;
 
 procedure ReadBlobKnownSize(ClientLibrary: IFIBClientLibrary;
-  hBlobHandle: PISC_BLOB_HANDLE; var Buffer: PAnsiChar; var BlobSize: Long;
+  const Blob: IFIBApiBlob; var Buffer: PAnsiChar; var BlobSize: Long;
   CallBack: TFIBBlobProgressEvent = nil);
 var
   BytesRead, SegLen: UShort;
@@ -521,9 +541,6 @@ var
   AllReadBytes: Integer;
   Stop: Boolean;
 begin
-  if not Assigned(ClientLibrary) then
-    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['ReadBlob']));
-
   LocalBuffer := Buffer;
   if BlobSize < DefaultBlobSegmentSize then
     SegLen := Word(BlobSize) // Avoid IB2007 bug
@@ -535,8 +552,7 @@ begin
   begin
     if (AllReadBytes + SegLen > BlobSize) then
       SegLen := Word(BlobSize - AllReadBytes);
-    if not((ClientLibrary.isc_get_segment(StatusVector, hBlobHandle, @BytesRead,
-      SegLen, LocalBuffer) = 0) or (StatusVectorArray[1] = isc_segment)) then
+    if not(Blob.Read(LocalBuffer, SegLen, BytesRead) in [brComplete, brPartial]) then
       IBError(ClientLibrary, nil);
     Inc(LocalBuffer, BytesRead);
     Inc(AllReadBytes, BytesRead);
@@ -550,6 +566,14 @@ end;
 procedure ReadBlob(ClientLibrary: IFIBClientLibrary;
   hBlobHandle: PISC_BLOB_HANDLE; var Buffer: PAnsiChar; var BlobSize: Long;
   CallBack: TFIBBlobProgressEvent = nil);
+begin
+  if not Assigned(ClientLibrary) then
+    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['ReadBlob']));
+  ReadBlobData(ClientLibrary, FIBLegacyBlob(ClientLibrary, hBlobHandle), Buffer, BlobSize, CallBack);
+end;
+
+procedure ReadBlobData(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  var Buffer: PAnsiChar; var BlobSize: Long; CallBack: TFIBBlobProgressEvent = nil);
 var
   TotalRead: Long;
   BytesRead, SegLen: UShort;
@@ -557,8 +581,6 @@ var
   Stop: Boolean;
 begin
   // Don't work correctly for FB1.5 local connect
-  if not Assigned(ClientLibrary) then
-    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['ReadBlob']));
   Stop := False;
   TotalRead := 0;
   LocalBuffer := Buffer;
@@ -570,9 +592,8 @@ begin
       SegLen := Word(BlobSize) // Avoid IB2007 bug
     else
       SegLen := DefaultBlobSegmentSize;
-    // a status code: 32 bits on Win64 too
-    case Long(ClientLibrary.isc_get_segment(StatusVector, hBlobHandle, @BytesRead, SegLen, LocalBuffer)) of
-      0, isc_segment:
+    case Blob.Read(LocalBuffer, SegLen, BytesRead) of
+      brComplete, brPartial:
         begin
           Inc(LocalBuffer, BytesRead);
           Inc(TotalRead, BytesRead);
@@ -581,7 +602,7 @@ begin
           if Stop then
             Exit;
         end;
-      isc_segstr_eof:
+      brEnd:
         begin
           if TotalRead < BlobSize then
             ReallocMem(Buffer, TotalRead);
@@ -600,12 +621,18 @@ end;
 procedure WriteBlob(ClientLibrary: IFIBClientLibrary;
   hBlobHandle: PISC_BLOB_HANDLE; Buffer: PAnsiChar; BlobSize: Long;
   CallBack: TFIBBlobProgressEvent = nil);
+begin
+  if not Assigned(ClientLibrary) then
+    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['WriteBlob']));
+  WriteBlobData(ClientLibrary, FIBLegacyBlob(ClientLibrary, hBlobHandle), Buffer, BlobSize, CallBack);
+end;
+
+procedure WriteBlobData(ClientLibrary: IFIBClientLibrary; const Blob: IFIBApiBlob;
+  Buffer: PAnsiChar; BlobSize: Long; CallBack: TFIBBlobProgressEvent = nil);
 var
   CurPos, SegLen: Long;
   Stop: Boolean;
 begin
-  if not Assigned(ClientLibrary) then
-    raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['WriteBlob']));
   Stop := False;
   CurPos := 0;
   SegLen := DefaultBlobSegmentSize;
@@ -613,7 +640,7 @@ begin
   begin
     if (CurPos + SegLen > BlobSize) then
       SegLen := BlobSize - CurPos;
-    if ClientLibrary.isc_put_segment(StatusVector, hBlobHandle, Word(SegLen), PAnsiChar(@Buffer[CurPos])) > 0 then
+    if not Blob.Write(PAnsiChar(@Buffer[CurPos]), Word(SegLen)) then
       IBError(ClientLibrary, nil);
     Inc(CurPos, SegLen);
     if Assigned(CallBack) then
@@ -621,7 +648,7 @@ begin
 
     if Stop then
     begin
-      ClientLibrary.isc_cancel_blob(StatusVector, hBlobHandle);
+      Blob.Cancel;
       Exit;
     end;
 
@@ -630,15 +657,15 @@ end;
 
 function BlobExist(ClientLibrary: IFIBClientLibrary; DBHandle: TISC_DB_HANDLE; TRHandle: TISC_TR_HANDLE; blob_id: TISC_QUAD): Boolean;
 var
-  BlobHandle: TISC_BLOB_HANDLE;
+  Blob: IFIBApiBlob;
 begin
   if not Assigned(ClientLibrary) then
     raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['BlobExist']));
-  BlobHandle := nil;
-  Result := ClientLibrary.isc_open_blob2(StatusVector, @DBHandle, @TRHandle, @BlobHandle, @blob_id, 0, nil) = 0;
+  Result := FIBLegacyAttachment(ClientLibrary, @DBHandle).OpenBlob(
+    FIBLegacyTransaction(@TRHandle), blob_id, nil, Blob);
 
   if Result then
-    ClientLibrary.isc_close_blob(StatusVector, @BlobHandle)
+    Blob.Close;
 end;
 
 function FileToBlob(const FileName: string; Database: TFIBDatabase; Transaction: TFIBTransaction; cb: TFIBBlobProgressEvent): TISC_QUAD;
@@ -1055,11 +1082,24 @@ begin
   inherited Destroy;
 end;
 
+function TFIBBlobStream.ApiAttachment: IFIBApiAttachment;
+begin
+  Result := FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle);
+end;
+
+function TFIBBlobStream.GetHandle: TISC_BLOB_HANDLE;
+begin
+  if FBlob <> nil then
+    Result := FBlob.Handle
+  else
+    Result := nil;
+end;
+
 procedure TFIBBlobStream.CloseBlob;
 begin
-  if (FBlobHandle <> nil) and (Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), False) > 0) then
+  if (FBlob <> nil) and FBlob.IsOpen and (Call(FIBApiCode(FBlob.Close), False) > 0) then
     IBError(FDatabase.ClientLibrary, Self);
-  FBlobHandle := nil;
+  FBlob := nil;
   FInitialized := False;
 end;
 
@@ -1085,9 +1125,11 @@ var
   Temp: PAnsiChar;
   SizeBeforeFilter: Integer;
   Filtered: Boolean;
+  Blob: IFIBApiBlob;
 begin
-  Call(FDatabase.ClientLibrary.isc_create_blob2(StatusVector, DBHandle,
-    UpdateTRHandle, @FBlobHandle, @FBlobID, 0, nil), True);
+  Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(UpdateTRHandle),
+    FBlobID, nil, FBlob)), True);
+  Blob := FBlob;
   Filtered := ExistBlobFilter(Database, FBlobSubType);
   SizeBeforeFilter := FDataSize;
   Temp := nil;
@@ -1098,8 +1140,9 @@ begin
     Move(FBuffer[0], Temp[0], FDataSize);
     IBFilterBuffer(Database, FBuffer, FDataSize, FBlobSubType, True);
   end;
-  FIBMiscellaneous.WriteBlob(FDatabase.ClientLibrary, @FBlobHandle, FBuffer, FDataSize, CallBack);
-  Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), True);
+  WriteBlobData(FDatabase.ClientLibrary, Blob, FBuffer, FDataSize, CallBack);
+  Call(FIBApiCode(Blob.Close), True);
+  FBlob := nil;
   if Filtered then
   begin
     FDataSize := SizeBeforeFilter;
@@ -1112,7 +1155,7 @@ procedure TFIBBlobStream.GetBlobInfo;
 var
   iBlobSize: Long;
 begin
-  FIBMiscellaneous.GetBlobInfo(FDatabase.ClientLibrary, @FBlobHandle,
+  ReadBlobInfo(FDatabase.ClientLibrary, FBlob,
     FBlobNumSegments, FBlobMaxSegmentSize, iBlobSize, FBlobType);
   SetSize(iBlobSize);
 end;
@@ -1180,19 +1223,21 @@ procedure TFIBBlobStream.OpenBlob(CallBack: TFIBBlobProgressEvent = nil);
 var
   FileName: string;
   CanLoadFromFile: Boolean;
+  BPB: TBytes;
+  Blob: IFIBApiBlob;
 begin
   CheckReadable;
   CheckHandles;
 
+  BPB := nil;
   if (FBlobSubType > 1) and (FBlobSubType < 9) and (FDatabase.UseBlrToTextFilter) then
   begin
-    blr_bpb[3] := AnsiChar(FBlobSubType);
-    Call(FDatabase.ClientLibrary.isc_open_blob2(StatusVector, DBHandle,
-      TRHandle, @FBlobHandle, @FBlobID, 7, blr_bpb), True)
-  end
-  else
-    Call(FDatabase.ClientLibrary.isc_open_blob2(StatusVector, DBHandle,
-      TRHandle, @FBlobHandle, @FBlobID, 0, nil), True);
+    SetLength(BPB, SizeOf(blr_bpb));
+    Move(blr_bpb, BPB[0], SizeOf(blr_bpb));
+    BPB[3] := Byte(FBlobSubType);
+  end;
+  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(TRHandle), FBlobID, BPB, FBlob)), True);
+  Blob := FBlob;
   try
     GetBlobInfo;
     SetSize(FDataSize);
@@ -1211,7 +1256,8 @@ begin
             if LoadFromFile(FileName, True) then
             begin
               FInitialized := True;
-              Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), True);
+              Call(FIBApiCode(Blob.Close), True);
+              FBlob := nil;
               if Assigned(AfterLoadBlobFromSwap) then
                 AfterLoadBlobFromSwap(FTableName, FFieldName, RecordKeyValues, FileName);
               Exit;
@@ -1231,15 +1277,16 @@ begin
     // End Swap
 
     if FDatabase.NeedUTFEncodeDDL then
-      FIBMiscellaneous.ReadBlob(FDatabase.ClientLibrary, @FBlobHandle, FBuffer, FDataSize, CallBack)
+      ReadBlobData(FDatabase.ClientLibrary, Blob, FBuffer, FDataSize, CallBack)
     else
-      FIBMiscellaneous.ReadBlobKnownSize(FDatabase.ClientLibrary, @FBlobHandle, FBuffer, FDataSize, CallBack);
+      ReadBlobKnownSize(FDatabase.ClientLibrary, Blob, FBuffer, FDataSize, CallBack);
     IBFilterBuffer(Database, FBuffer, FDataSize, FBlobSubType, False);
   except
-    Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), False);
+    Call(FIBApiCode(Blob.Close), False);
     raise;
   end;
-  Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), True);
+  Call(FIBApiCode(Blob.Close), True);
+  FBlob := nil;
 end;
 
 function TFIBBlobStream.GetRecKeyValuesAsStr: string;
@@ -1502,15 +1549,16 @@ var
   BytesRead, SegLen: UShort;
   LocalBuffer: PAnsiChar;
   Stop: Boolean;
-
+  Blob: IFIBApiBlob;
 begin
   // For big blob fields
   Stop := False;
   CheckReadable;
   CheckHandles;
-  Call(FDatabase.ClientLibrary.isc_open_blob2(StatusVector, DBHandle, TRHandle, @FBlobHandle, @FBlobID, 0, nil), True);
+  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(TRHandle), FBlobID, nil, FBlob)), True);
+  Blob := FBlob;
   try
-    FIBMiscellaneous.GetBlobInfo(FDatabase.ClientLibrary, @FBlobHandle,
+    ReadBlobInfo(FDatabase.ClientLibrary, Blob,
       FBlobNumSegments, FBlobMaxSegmentSize, TotalLength, FBlobType);
     // the total length is an unsigned 32 bit value
     iBlobSize := Cardinal(TotalLength);
@@ -1530,10 +1578,8 @@ begin
           else
             SegLen := DefaultBlobSegmentSize;
 
-          // a status code: 32 bits on Win64 too
-          case Long(FDatabase.ClientLibrary.isc_get_segment(StatusVector, @FBlobHandle, @BytesRead, SegLen,
-            LocalBuffer)) of
-            0, isc_segment:
+          case Blob.Read(LocalBuffer, SegLen, BytesRead) of
+            brComplete, brPartial:
               begin
                 f.WriteBuffer(LocalBuffer^, BytesRead);
                 Inc(TotalRead, BytesRead);
@@ -1542,7 +1588,7 @@ begin
                 if Stop then
                   Exit;
               end;
-            isc_segstr_eof:
+            brEnd:
               begin
                 Inc(TotalRead, BytesRead);
                 f.WriteBuffer(LocalBuffer^, BytesRead);
@@ -1562,9 +1608,9 @@ begin
       end;
     end;
   finally
-    if FBlobHandle <> nil then
-      Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), False);
-    FBlobHandle := nil;
+    if Blob.IsOpen then
+      Call(FIBApiCode(Blob.Close), False);
+    FBlob := nil;
   end;
 end;
 
@@ -1574,6 +1620,7 @@ var
   seg: LongInt;
   Stop: Boolean;
   CurPos: Int64;
+  Blob: IFIBApiBlob;
 begin
   // For big blob fields
   Result.gds_quad_high := 0;
@@ -1586,14 +1633,15 @@ begin
     SetSize(DefaultBlobSegmentSize);
     seg := DefaultBlobSegmentSize;
     try
-      Call(FDatabase.ClientLibrary.isc_create_blob2(StatusVector, DBHandle,
-        UpdateTRHandle, @FBlobHandle, @FBlobID, 0, nil), True);
+      Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(UpdateTRHandle),
+        FBlobID, nil, FBlob)), True);
+      Blob := FBlob;
       CurPos := 0;
       Stop := False;
       while seg <> 0 do
       begin
         seg := f.Read(FBuffer^, DefaultBlobSegmentSize);
-        FIBMiscellaneous.WriteBlob(FDatabase.ClientLibrary, @FBlobHandle, FBuffer, seg, nil);
+        WriteBlobData(FDatabase.ClientLibrary, Blob, FBuffer, seg, nil);
         Inc(CurPos, seg);
         if Assigned(CallBack) then
           CallBack(ProgressValue(f.Size), ProgressValue(CurPos), Stop);
@@ -1601,9 +1649,10 @@ begin
           Break;
       end;
       if Stop then
-        Call(FDatabase.ClientLibrary.isc_cancel_blob(StatusVector, @FBlobHandle), True)
+        Call(FIBApiCode(Blob.Cancel), True)
       else
-        Call(FDatabase.ClientLibrary.isc_close_blob(StatusVector, @FBlobHandle), True);
+        Call(FIBApiCode(Blob.Close), True);
+      FBlob := nil;
     finally
       f.Free;
     end;

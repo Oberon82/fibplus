@@ -14,16 +14,31 @@ interface
 {$I FIB.inc}
 
 uses
-  IB_Intf, FIBApi;
+  SysUtils, ibase, IB_Intf, ib_externals, FIBPlatforms, FIBApi;
+
+type
+  // A transaction of this API
+  IFIBLegacyTransaction = interface(IFIBApiTransaction)
+    ['{8F2A6D0B-93C4-4E71-A5B9-0C7E14D3F862}']
+    function HandlePtr: PISC_TR_HANDLE;
+  end;
 
 // The API of a client library. The status is the status vector of the calling thread
 // (FIB.StatusVector), so it is the same whichever instance it is read through
 function FIBLegacyApi(const ClientLibrary: IFIBClientLibrary): IFIBApi;
 
+// For now the components own the handles: these work on theirs, and are made where needed
+function FIBLegacyAttachment(const ClientLibrary: IFIBClientLibrary;
+  DBHandle: PISC_DB_HANDLE): IFIBApiAttachment;
+function FIBLegacyTransaction(TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
+// A BLOB which was opened or created with a handle of the caller
+function FIBLegacyBlob(const ClientLibrary: IFIBClientLibrary;
+  BlobHandle: PISC_BLOB_HANDLE): IFIBApiBlob;
+
 implementation
 
 uses
-  ibase, ib_externals, FIBPlatforms, FIB;
+  IB_ErrorCodes, FIB;
 
 type
   TFIBLegacyApi = class(TInterfacedObject, IFIBApi, IFIBApiStatus)
@@ -47,6 +62,51 @@ type
     function Warnings: TFIBApiStatusItems;
     function Messages: TFIBApiMessages;
     procedure ClearWarnings;
+  end;
+
+type
+  TFIBLegacyTransaction = class(TInterfacedObject, IFIBApiTransaction, IFIBLegacyTransaction)
+  private
+    FHandlePtr: PISC_TR_HANDLE;
+  public
+    constructor Create(TRHandle: PISC_TR_HANDLE);
+    function Active: Boolean;
+    function HandlePtr: PISC_TR_HANDLE;
+  end;
+
+  TFIBLegacyBlob = class(TInterfacedObject, IFIBApiBlob)
+  private
+    FClientLibrary: IFIBClientLibrary;
+    // of the caller, or FOwnHandle
+    FHandlePtr: PISC_BLOB_HANDLE;
+    FOwnHandle: TISC_BLOB_HANDLE;
+  public
+    constructor Create(const ClientLibrary: IFIBClientLibrary; BlobHandle: PISC_BLOB_HANDLE);
+    function IsOpen: Boolean;
+    function Handle: TISC_BLOB_HANDLE;
+    function Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
+    function Write(Buffer: Pointer; Count: Word): Boolean;
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+    function Close: Boolean;
+    function Cancel: Boolean;
+  end;
+
+  TFIBLegacyAttachment = class(TInterfacedObject, IFIBApiAttachment)
+  private
+    FClientLibrary: IFIBClientLibrary;
+    FDBHandle: PISC_DB_HANDLE;
+    function TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
+  public
+    constructor Create(const ClientLibrary: IFIBClientLibrary; DBHandle: PISC_DB_HANDLE);
+    function OpenBlob(const Transaction: IFIBApiTransaction; const BlobID: TISC_QUAD;
+      const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+    function CreateBlob(const Transaction: IFIBApiTransaction; out BlobID: TISC_QUAD;
+      const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+    function GetSlice(const Transaction: IFIBApiTransaction; const ArrayID: TISC_QUAD;
+      const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer;
+      out ReturnLength: Integer): Boolean;
+    function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
+      const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
   end;
 
 function FIBLegacyApi(const ClientLibrary: IFIBClientLibrary): IFIBApi;
@@ -261,6 +321,172 @@ procedure TFIBLegacyApi.ClearWarnings;
 begin
   if HasWarning then
     StatusVectorArray^[2] := isc_arg_end;
+end;
+
+// Transaction
+
+function FIBLegacyTransaction(TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
+begin
+  Result := TFIBLegacyTransaction.Create(TRHandle);
+end;
+
+constructor TFIBLegacyTransaction.Create(TRHandle: PISC_TR_HANDLE);
+begin
+  inherited Create;
+  FHandlePtr := TRHandle;
+end;
+
+function TFIBLegacyTransaction.Active: Boolean;
+begin
+  Result := (FHandlePtr <> nil) and (FHandlePtr^ <> nil);
+end;
+
+function TFIBLegacyTransaction.HandlePtr: PISC_TR_HANDLE;
+begin
+  Result := FHandlePtr;
+end;
+
+// BLOB
+
+function FIBLegacyBlob(const ClientLibrary: IFIBClientLibrary;
+  BlobHandle: PISC_BLOB_HANDLE): IFIBApiBlob;
+begin
+  Result := TFIBLegacyBlob.Create(ClientLibrary, BlobHandle);
+end;
+
+constructor TFIBLegacyBlob.Create(const ClientLibrary: IFIBClientLibrary;
+  BlobHandle: PISC_BLOB_HANDLE);
+begin
+  inherited Create;
+  FClientLibrary := ClientLibrary;
+  if BlobHandle <> nil then
+    FHandlePtr := BlobHandle
+  else
+    FHandlePtr := @FOwnHandle;
+end;
+
+function TFIBLegacyBlob.IsOpen: Boolean;
+begin
+  Result := FHandlePtr^ <> nil;
+end;
+
+function TFIBLegacyBlob.Handle: TISC_BLOB_HANDLE;
+begin
+  Result := FHandlePtr^;
+end;
+
+function TFIBLegacyBlob.Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
+var
+  BytesRead: UShort;
+begin
+  BytesRead := 0;
+  // a status code: 32 bits on Win64 too
+  case Long(FClientLibrary.isc_get_segment(StatusVector, FHandlePtr, @BytesRead, Size,
+    PAnsiChar(Buffer))) of
+    0:
+      Result := brComplete;
+    isc_segment:
+      Result := brPartial;
+    isc_segstr_eof:
+      Result := brEnd;
+  else
+    Result := brError;
+  end;
+  Count := BytesRead;
+end;
+
+function TFIBLegacyBlob.Write(Buffer: Pointer; Count: Word): Boolean;
+begin
+  Result := FClientLibrary.isc_put_segment(StatusVector, FHandlePtr, Count, PAnsiChar(Buffer)) = 0;
+end;
+
+function TFIBLegacyBlob.GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+begin
+  Result := FClientLibrary.isc_blob_info(StatusVector, FHandlePtr, Short(Length(Items)),
+    PAnsiChar(Items), Short(BufferSize), PAnsiChar(Buffer)) = 0;
+end;
+
+// The client reports a BLOB which is not open, and clears the handle on success
+function TFIBLegacyBlob.Close: Boolean;
+begin
+  Result := FClientLibrary.isc_close_blob(StatusVector, FHandlePtr) = 0;
+end;
+
+function TFIBLegacyBlob.Cancel: Boolean;
+begin
+  Result := FClientLibrary.isc_cancel_blob(StatusVector, FHandlePtr) = 0;
+end;
+
+// Attachment
+
+function FIBLegacyAttachment(const ClientLibrary: IFIBClientLibrary;
+  DBHandle: PISC_DB_HANDLE): IFIBApiAttachment;
+begin
+  Result := TFIBLegacyAttachment.Create(ClientLibrary, DBHandle);
+end;
+
+constructor TFIBLegacyAttachment.Create(const ClientLibrary: IFIBClientLibrary;
+  DBHandle: PISC_DB_HANDLE);
+begin
+  inherited Create;
+  FClientLibrary := ClientLibrary;
+  FDBHandle := DBHandle;
+end;
+
+function TFIBLegacyAttachment.TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
+begin
+  Result := (Transaction as IFIBLegacyTransaction).HandlePtr;
+end;
+
+function TFIBLegacyAttachment.OpenBlob(const Transaction: IFIBApiTransaction;
+  const BlobID: TISC_QUAD; const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+var
+  NewBlob: TFIBLegacyBlob;
+  Holder: IFIBApiBlob;
+  ID: TISC_QUAD;
+begin
+  NewBlob := TFIBLegacyBlob.Create(FClientLibrary, nil);
+  Holder := NewBlob;
+  ID := BlobID;
+  Result := FClientLibrary.isc_open_blob2(StatusVector, FDBHandle, TRHandle(Transaction),
+    NewBlob.FHandlePtr, @ID, Short(Length(BPB)), PAnsiChar(BPB)) = 0;
+  if Result then
+    Blob := Holder;
+end;
+
+function TFIBLegacyAttachment.CreateBlob(const Transaction: IFIBApiTransaction;
+  out BlobID: TISC_QUAD; const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+var
+  NewBlob: TFIBLegacyBlob;
+  Holder: IFIBApiBlob;
+begin
+  NewBlob := TFIBLegacyBlob.Create(FClientLibrary, nil);
+  Holder := NewBlob;
+  Result := FClientLibrary.isc_create_blob2(StatusVector, FDBHandle, TRHandle(Transaction),
+    NewBlob.FHandlePtr, @BlobID, Short(Length(BPB)), PAnsiChar(BPB)) = 0;
+  if Result then
+    Blob := Holder;
+end;
+
+function TFIBLegacyAttachment.GetSlice(const Transaction: IFIBApiTransaction;
+  const ArrayID: TISC_QUAD; const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer;
+  out ReturnLength: Integer): Boolean;
+var
+  ID: TISC_QUAD;
+  SliceLength: ISC_LONG;
+begin
+  ID := ArrayID;
+  SliceLength := 0;
+  Result := FClientLibrary.isc_get_slice(StatusVector, FDBHandle, TRHandle(Transaction), @ID,
+    Short(Length(SDL)), PAnsiChar(SDL), 0, nil, BufferSize, Buffer, @SliceLength) = 0;
+  ReturnLength := SliceLength;
+end;
+
+function TFIBLegacyAttachment.PutSlice(const Transaction: IFIBApiTransaction;
+  var ArrayID: TISC_QUAD; const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
+begin
+  Result := FClientLibrary.isc_put_slice(StatusVector, FDBHandle, TRHandle(Transaction), @ArrayID,
+    Short(Length(SDL)), PAnsiChar(SDL), 0, nil, BufferSize, Buffer) = 0;
 end;
 
 end.
