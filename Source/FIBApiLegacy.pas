@@ -17,6 +17,12 @@ uses
   SysUtils, ibase, IB_Intf, ib_externals, FIBPlatforms, FIBApi;
 
 type
+  // An attachment of this API
+  IFIBLegacyAttachment = interface(IFIBApiAttachment)
+    ['{1C7D94A2-5B3E-4F08-8D61-E2A9704B5C13}']
+    function HandlePtr: PISC_DB_HANDLE;
+  end;
+
   // A transaction of this API
   IFIBLegacyTransaction = interface(IFIBApiTransaction)
     ['{8F2A6D0B-93C4-4E71-A5B9-0C7E14D3F862}']
@@ -30,7 +36,8 @@ function FIBLegacyApi(const ClientLibrary: IFIBClientLibrary): IFIBApi;
 // For now the components own the handles: these work on theirs, and are made where needed
 function FIBLegacyAttachment(const ClientLibrary: IFIBClientLibrary;
   DBHandle: PISC_DB_HANDLE): IFIBApiAttachment;
-function FIBLegacyTransaction(TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
+function FIBLegacyTransaction(const ClientLibrary: IFIBClientLibrary;
+  TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
 // A BLOB which was opened or created with a handle of the caller
 function FIBLegacyBlob(const ClientLibrary: IFIBClientLibrary;
   BlobHandle: PISC_BLOB_HANDLE): IFIBApiBlob;
@@ -67,10 +74,17 @@ type
 type
   TFIBLegacyTransaction = class(TInterfacedObject, IFIBApiTransaction, IFIBLegacyTransaction)
   private
+    FClientLibrary: IFIBClientLibrary;
     FHandlePtr: PISC_TR_HANDLE;
   public
-    constructor Create(TRHandle: PISC_TR_HANDLE);
+    constructor Create(const ClientLibrary: IFIBClientLibrary; TRHandle: PISC_TR_HANDLE);
     function Active: Boolean;
+    function Start(const Parts: TFIBApiTransactionParts): Boolean;
+    function Commit: Boolean;
+    function Rollback: Boolean;
+    function CommitRetaining: Boolean;
+    function RollbackRetaining: Boolean;
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
     function HandlePtr: PISC_TR_HANDLE;
   end;
 
@@ -91,7 +105,7 @@ type
     function Cancel: Boolean;
   end;
 
-  TFIBLegacyAttachment = class(TInterfacedObject, IFIBApiAttachment)
+  TFIBLegacyAttachment = class(TInterfacedObject, IFIBApiAttachment, IFIBLegacyAttachment)
   private
     FClientLibrary: IFIBClientLibrary;
     FDBHandle: PISC_DB_HANDLE;
@@ -107,6 +121,9 @@ type
       out ReturnLength: Integer): Boolean;
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
+    function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
+      Dialect: Word): Boolean;
+    function HandlePtr: PISC_DB_HANDLE;
   end;
 
 function FIBLegacyApi(const ClientLibrary: IFIBClientLibrary): IFIBApi;
@@ -325,15 +342,61 @@ end;
 
 // Transaction
 
-function FIBLegacyTransaction(TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
+function FIBLegacyTransaction(const ClientLibrary: IFIBClientLibrary;
+  TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
 begin
-  Result := TFIBLegacyTransaction.Create(TRHandle);
+  Result := TFIBLegacyTransaction.Create(ClientLibrary, TRHandle);
 end;
 
-constructor TFIBLegacyTransaction.Create(TRHandle: PISC_TR_HANDLE);
+constructor TFIBLegacyTransaction.Create(const ClientLibrary: IFIBClientLibrary;
+  TRHandle: PISC_TR_HANDLE);
 begin
   inherited Create;
+  FClientLibrary := ClientLibrary;
   FHandlePtr := TRHandle;
+end;
+
+function TFIBLegacyTransaction.Start(const Parts: TFIBApiTransactionParts): Boolean;
+var
+  Blocks: array of TISC_TEB;
+  I: Integer;
+begin
+  SetLength(Blocks, Length(Parts));
+  for I := 0 to High(Parts) do
+  begin
+    Blocks[I].db_handle := (Parts[I].Attachment as IFIBLegacyAttachment).HandlePtr;
+    Blocks[I].tpb_length := Parts[I].TPBLength;
+    Blocks[I].tpb_address := PAnsiChar(Parts[I].TPB);
+  end;
+  Result := FClientLibrary.isc_start_multiple(StatusVector, FHandlePtr, Short(Length(Parts)),
+    PISC_TEB(Blocks)) = 0;
+end;
+
+function TFIBLegacyTransaction.Commit: Boolean;
+begin
+  Result := FClientLibrary.isc_commit_transaction(StatusVector, FHandlePtr) = 0;
+end;
+
+function TFIBLegacyTransaction.Rollback: Boolean;
+begin
+  Result := FClientLibrary.isc_rollback_transaction(StatusVector, FHandlePtr) = 0;
+end;
+
+function TFIBLegacyTransaction.CommitRetaining: Boolean;
+begin
+  Result := FClientLibrary.isc_commit_retaining(StatusVector, FHandlePtr) = 0;
+end;
+
+function TFIBLegacyTransaction.RollbackRetaining: Boolean;
+begin
+  Result := FClientLibrary.isc_rollback_retaining(StatusVector, FHandlePtr) = 0;
+end;
+
+function TFIBLegacyTransaction.GetInfo(const Items: TBytes; Buffer: Pointer;
+  BufferSize: Integer): Boolean;
+begin
+  Result := FClientLibrary.isc_transaction_info(StatusVector, FHandlePtr, Short(Length(Items)),
+    PAnsiChar(Items), Short(BufferSize), PAnsiChar(Buffer)) = 0;
 end;
 
 function TFIBLegacyTransaction.Active: Boolean;
@@ -431,6 +494,18 @@ begin
   inherited Create;
   FClientLibrary := ClientLibrary;
   FDBHandle := DBHandle;
+end;
+
+function TFIBLegacyAttachment.HandlePtr: PISC_DB_HANDLE;
+begin
+  Result := FDBHandle;
+end;
+
+function TFIBLegacyAttachment.ExecuteImmediate(const Transaction: IFIBApiTransaction;
+  const SQL: FIBByteString; Dialect: Word): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_execute_immediate(StatusVector, FDBHandle,
+    TRHandle(Transaction), 0, PAnsiChar(SQL), Dialect, nil) = 0;
 end;
 
 function TFIBLegacyAttachment.TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;

@@ -9,8 +9,8 @@
 // One implementation will use the ISC API (IFIBClientLibrary), a later one the object
 // oriented API of Firebird 3.
 //
-// So far errors, warnings, BLOBs and array slices go through it (FIBApiLegacy). Attachments
-// and transactions have only what those need, statements are not here yet.
+// So far errors, warnings, BLOBs, array slices and transactions go through it (FIBApiLegacy).
+// Attachments have only what those need, statements are not here yet.
 //
 // Rules for all of it:
 //   - No method raises for an error of the server or the client library. It returns False
@@ -72,10 +72,29 @@ type
     procedure ClearWarnings;
   end;
 
-  // For now only what BLOBs and arrays are opened in
+  IFIBApiAttachment = interface;
+
+  // One database of a transaction, with its transaction parameter buffer
+  TFIBApiTransactionPart = record
+    Attachment: IFIBApiAttachment;
+    TPB: Pointer;
+    TPBLength: Integer;
+  end;
+
+  TFIBApiTransactionParts = array of TFIBApiTransactionPart;
+
   IFIBApiTransaction = interface
     ['{3B9F6C04-1D7E-4A25-B8C3-90E4F2A6D711}']
     function Active: Boolean;
+    // Several parts make a distributed transaction
+    function Start(const Parts: TFIBApiTransactionParts): Boolean;
+    // A transaction which failed to end stays active
+    function Commit: Boolean;
+    function Rollback: Boolean;
+    function CommitRetaining: Boolean;
+    function RollbackRetaining: Boolean;
+    // Items and Buffer are those of isc_transaction_info, the same for both APIs
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
   end;
 
   // What a read returned
@@ -105,7 +124,7 @@ type
     function Cancel: Boolean;
   end;
 
-  // For now only what BLOBs and arrays need
+  // For now only what transactions, BLOBs and arrays need
   IFIBApiAttachment = interface
     ['{C6E1B7A8-0429-4F6D-9A5E-13D8C4F27B90}']
     // An empty BPB opens the value as stored
@@ -122,6 +141,9 @@ type
     // A zero ArrayID makes a new array and receives its identifier
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
+    // Runs a statement which has no parameters and returns nothing
+    function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
+      Dialect: Word): Boolean;
   end;
 
   // For each client library and API

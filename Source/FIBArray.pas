@@ -817,7 +817,7 @@ var
   ReturnLength: Integer;
 begin
   CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).GetSlice(
-    FIBLegacyTransaction(TRHandle), ID^, SDL, Buffer, BufferSize, ReturnLength));
+    FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), ID^, SDL, Buffer, BufferSize, ReturnLength));
   Result := ReturnLength;
 end;
 
@@ -833,7 +833,7 @@ begin
   ID.gds_quad_high := 0;
   ID.gds_quad_low := 0;
   CheckStatus(FIBLegacyAttachment(FDatabase.ClientLibrary, DBHandle).PutSlice(
-    FIBLegacyTransaction(TRHandle), ID, FArraySDL, Buffer, ArraySize));
+    FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), ID, FArraySDL, Buffer, ArraySize));
 end;
 
 function TFIBArray.GetArrayValues(ArrayID: TFIBDataBuffer; DBHandle: PISC_DB_HANDLE; TRHandle: PISC_TR_HANDLE): Variant;

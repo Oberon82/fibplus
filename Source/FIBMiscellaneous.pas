@@ -474,7 +474,7 @@ begin
     raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['GetBlobInfo']));
 
   Success := FIBLegacyAttachment(DB.ClientLibrary, @DB.Handle).OpenBlob(
-    FIBLegacyTransaction(@TR.Handle), blob_id, nil, Blob);
+    FIBLegacyTransaction(DB.ClientLibrary, @TR.Handle), blob_id, nil, Blob);
   if Success then
     with Result do
     begin
@@ -662,7 +662,7 @@ begin
   if not Assigned(ClientLibrary) then
     raise EFIBAPICallException.Create(Format(SUnknownClientLibrary, ['BlobExist']));
   Result := FIBLegacyAttachment(ClientLibrary, @DBHandle).OpenBlob(
-    FIBLegacyTransaction(@TRHandle), blob_id, nil, Blob);
+    FIBLegacyTransaction(ClientLibrary, @TRHandle), blob_id, nil, Blob);
 
   if Result then
     Blob.Close;
@@ -1127,7 +1127,7 @@ var
   Filtered: Boolean;
   Blob: IFIBApiBlob;
 begin
-  Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(UpdateTRHandle),
+  Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, UpdateTRHandle),
     FBlobID, nil, FBlob)), True);
   Blob := FBlob;
   Filtered := ExistBlobFilter(Database, FBlobSubType);
@@ -1236,7 +1236,7 @@ begin
     Move(blr_bpb, BPB[0], SizeOf(blr_bpb));
     BPB[3] := Byte(FBlobSubType);
   end;
-  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(TRHandle), FBlobID, BPB, FBlob)), True);
+  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), FBlobID, BPB, FBlob)), True);
   Blob := FBlob;
   try
     GetBlobInfo;
@@ -1555,7 +1555,7 @@ begin
   Stop := False;
   CheckReadable;
   CheckHandles;
-  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(TRHandle), FBlobID, nil, FBlob)), True);
+  Call(FIBApiCode(ApiAttachment.OpenBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, TRHandle), FBlobID, nil, FBlob)), True);
   Blob := FBlob;
   try
     ReadBlobInfo(FDatabase.ClientLibrary, Blob,
@@ -1633,7 +1633,7 @@ begin
     SetSize(DefaultBlobSegmentSize);
     seg := DefaultBlobSegmentSize;
     try
-      Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(UpdateTRHandle),
+      Call(FIBApiCode(ApiAttachment.CreateBlob(FIBLegacyTransaction(FDatabase.ClientLibrary, UpdateTRHandle),
         FBlobID, nil, FBlob)), True);
       Blob := FBlob;
       CurPos := 0;

@@ -1081,7 +1081,7 @@ uses
   RegUtils,
 {$ENDIF}
   FIBMiscellaneous, FIBDataInfo, FIBQuery, FIBDataSet, StrUtil, FIBCacheQueries,
-  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApiLegacy;
+  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApi, FIBApiLegacy;
 
 type
 {$IFNDEF NO_MONITOR}
@@ -5210,6 +5210,11 @@ var
   Status: ISC_STATUS;
   S: string;
 
+  function ApiTransaction: IFIBApiTransaction;
+  begin
+    Result := FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle);
+  end;
+
   procedure CallEndEvents(List: TFIBCallbackList);
   var
     i: Integer;
@@ -5278,11 +5283,11 @@ begin
               Status := 0;
             end
           else if (Action = TARollback) then
-            Status := Call(IFIBClientLibrary(MainDatabase).isc_rollback_transaction(StatusVector, @FHandle), False)
+            Status := Call(FIBApiCode(ApiTransaction.Rollback), False)
           else
-            Status := Call(IFIBClientLibrary(MainDatabase).isc_commit_transaction(StatusVector, @FHandle), False);
+            Status := Call(FIBApiCode(ApiTransaction.Commit), False);
           if ((Force) and (Status > 0)) then
-            Status := Call(IFIBClientLibrary(MainDatabase).isc_rollback_transaction(StatusVector, @FHandle), False);
+            Status := Call(FIBApiCode(ApiTransaction.Rollback), False);
           if Force then
             FHandle := nil
           else if (Status > 0) then
@@ -5293,14 +5298,14 @@ begin
         begin
           FState := tsDoCommitRetaining;
           DoBefore;
-          Call(IFIBClientLibrary(MainDatabase).isc_commit_retaining(StatusVector, @FHandle), True);
+          Call(FIBApiCode(ApiTransaction.CommitRetaining), True);
           DoAfter;
         end;
       TARollbackRetaining:
         begin
           FState := tsDoRollbackRetaining;
           DoBefore;
-          Call(IFIBClientLibrary(MainDatabase).isc_rollback_retaining(StatusVector, @FHandle), True);
+          Call(FIBApiCode(ApiTransaction.RollbackRetaining), True);
           DoAfter;
         end;
     end;
@@ -5581,7 +5586,7 @@ end;
 *)
 procedure TFIBTransaction.StartTransaction;
 var
-  pteb: PISC_TEB_ARRAY;
+  Parts: TFIBApiTransactionParts;
   TPB: AnsiString;
   i: Integer;
   TempTRParams: TStrings;
@@ -5618,17 +5623,17 @@ begin
       // only now: GenerateTPB raises for a wrong line and the next start must build it again
       FTRParamsChanged := False;
     end;
-  GetMem(pteb, DatabaseCount * SizeOf(TISC_TEB));
+  SetLength(Parts, DatabaseCount);
   TempTRParams := nil;
   try
     for i := 0 to DatabaseCount - 1 do
       begin
-        pteb^[i].db_handle := @(Databases[i].Handle);
+        Parts[i].Attachment := FIBLegacyAttachment(Databases[i].ClientLibrary, @(Databases[i].Handle));
         if (FDatabaseTRParams[i] = '') and (Databases[i].Capabilities.TPBCodePage = FTPBCodePage) then
           begin
             ReadConsistency := FReadConsistencyParams;
-            pteb^[i].tpb_address := FTPB;
-            pteb^[i].tpb_length := FTPBLength;
+            Parts[i].TPB := FTPB;
+            Parts[i].TPBLength := FTPBLength;
           end
         else
           begin
@@ -5648,14 +5653,14 @@ begin
               Databases[i].Capabilities.TPBCodePage);
             if Length(FDatabaseTPBs[i]) > 0 then
               begin
-                pteb^[i].tpb_address := @FDatabaseTPBs[i][1];
-                pteb^[i].tpb_length := DatabaseTPBLength;
+                Parts[i].TPB := @FDatabaseTPBs[i][1];
+                Parts[i].TPBLength := DatabaseTPBLength;
               end
             else
               begin
                 ReadConsistency := FReadConsistencyParams;
-                pteb^[i].tpb_address := FTPB;
-                pteb^[i].tpb_length := FTPBLength;
+                Parts[i].TPB := FTPB;
+                Parts[i].TPBLength := FTPBLength;
               end
           end;
         if ReadConsistency then
@@ -5672,10 +5677,7 @@ begin
         for i := Pred(FBeforeStartTransactionEvents.Count) downto 0 do
           FBeforeStartTransactionEvents.Event[i](Self);
 
-        if (Call(IFIBClientLibrary(MainDatabase).isc_start_multiple(StatusVector,
-          @FHandle, Short(DatabaseCount), PISC_TEB(pteb)), False) > 0)
-
-        then
+        if Call(FIBApiCode(FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle).Start(Parts)), False) > 0 then
           begin
             FHandle := nil;
             IBError(MainDatabase, Self);
@@ -5693,7 +5695,6 @@ begin
 {$ENDIF}
   finally
     TempTRParams.Free;
-    FIBAlloc(pteb, 0, 0);
   end;
 
   FState := tsActive;
@@ -5715,8 +5716,9 @@ var
 begin
   EnsureInTransaction;
   EncodedSQL := EncodeSQLText(SQLText, MainDatabase.Capabilities.CodePage);
-  Call(MainDatabase.ClientLibrary.isc_dsql_execute_immediate(StatusVector,
-    @MainDatabase.Handle, @FHandle, 0, PAnsiChar(EncodedSQL), Word(MainDatabase.SQLDialect), nil), True);
+  Call(FIBApiCode(FIBLegacyAttachment(MainDatabase.ClientLibrary, @MainDatabase.Handle).ExecuteImmediate(
+    FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle), EncodedSQL,
+    Word(MainDatabase.SQLDialect))), True);
 end;
 
 procedure TFIBTransaction.SetSavePoint(const SavePointName: string);
@@ -5777,7 +5779,7 @@ end;
 
 function TFIBTransaction.GetTransactionID: Integer;
 var
-  tra_items: AnsiChar;
+  tra_items: TBytes;
   tra_info: array [0 .. 31] of AnsiChar;
 begin
   if FTransactionID > 0 then
@@ -5796,9 +5798,10 @@ begin
       Exit;
     end;
 
-  tra_items := AnsiChar(isc_info_tra_id);
-  Call(IFIBClientLibrary(MainDatabase).isc_transaction_info(StatusVector,
-    @FHandle, SizeOf(tra_items), @tra_items, SizeOf(tra_info), tra_info), True);
+  SetLength(tra_items, 1);
+  tra_items[0] := isc_info_tra_id;
+  Call(FIBApiCode(FIBLegacyTransaction(MainDatabase.ClientLibrary, @FHandle).GetInfo(
+    tra_items, @tra_info[0], SizeOf(tra_info))), True);
   Result := PInteger(tra_info + 3)^;
   FTransactionID := Result
 end;

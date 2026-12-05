@@ -888,7 +888,8 @@ begin
     begin
       // read the blob
       Source.FQuery.Call(FIBApiCode(FIBLegacyAttachment(Source.FQuery.Database.ClientLibrary,
-        Source.FQuery.DBHandle).OpenBlob(FIBLegacyTransaction(Source.FQuery.TRHandle),
+        Source.FQuery.DBHandle).OpenBlob(FIBLegacyTransaction(
+        Source.FQuery.Database.ClientLibrary, Source.FQuery.TRHandle),
         PISC_QUAD(Source.FXSQLVAR.sqldata)^, nil, SourceBlob)), True);
       with Source.FQuery, Source.FQuery.Database do
         try
@@ -909,7 +910,7 @@ begin
     begin
       // write the blob
       FQuery.Call(FIBApiCode(FIBLegacyAttachment(FQuery.Database.ClientLibrary,
-        FQuery.DBHandle).CreateBlob(FIBLegacyTransaction(FQuery.TRHandle),
+        FQuery.DBHandle).CreateBlob(FIBLegacyTransaction(FQuery.Database.ClientLibrary, FQuery.TRHandle),
         PISC_QUAD(FXSQLVAR.sqldata)^, nil, DestBlob)), True);
       try
         if (not bSourceBlob) // avoid conversation
