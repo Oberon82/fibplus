@@ -140,6 +140,7 @@ begin
   ExecSQL('CREATE TABLE PEOPLE_COPY' + Structure);
 
   FConn := TFIBDatabase.Create(nil);
+  UseTestAPI(FConn);
   FConn.DBName := Database.DBName;
   FConn.LibraryName := Database.LibraryName;
   FConn.SQLDialect := 3;

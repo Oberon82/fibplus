@@ -203,6 +203,7 @@ var
   E: EFIBError;
 begin
   Other := TFIBDatabase.Create(nil);
+  UseTestAPI(Other);
   try
     Other.DBName := Database.DBName;
     Other.LibraryName := Database.LibraryName;

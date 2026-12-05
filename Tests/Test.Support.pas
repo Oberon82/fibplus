@@ -12,6 +12,10 @@ type
     FDatabase: TFIBDatabase;
     FTransaction: TFIBTransaction;
   protected
+    // The API of the databases of a test: FIB_TEST_API=OO selects the object oriented one
+    function TestAPI: TFIBClientAPI; virtual;
+    // for a database which a test creates itself
+    procedure UseTestAPI(const Db: TFIBDatabase);
     procedure ExecSQL(const SQL: string);
     // A new empty database; the caller drops and frees it
     function NewDatabase: TFIBDatabase;
@@ -41,6 +45,19 @@ begin
     Result := Default;
 end;
 
+function TDatabaseTestCase.TestAPI: TFIBClientAPI;
+begin
+  if SameText(Setting('FIB_TEST_API', ''), 'OO') then
+    Result := apiOO
+  else
+    Result := apiLegacy;
+end;
+
+procedure TDatabaseTestCase.UseTestAPI(const Db: TFIBDatabase);
+begin
+  Db.ClientAPI := TestAPI;
+end;
+
 function TDatabaseTestCase.NewDatabase: TFIBDatabase;
 var
   FileName: string;
@@ -50,6 +67,7 @@ begin
     'fibtest_' + TGUID.NewGuid.ToString.Trim(['{', '}']) + '.fdb');
 
   Result := TFIBDatabase.Create(nil);
+  UseTestAPI(Result);
   try
     Result.DBName := Setting('FIB_TEST_SERVER', 'localhost') + ':' + FileName;
     Result.LibraryName := Setting('FIB_TEST_CLIENT', 'fbclient.dll');
@@ -76,6 +94,7 @@ end;
 function TDatabaseTestCase.NewConnection: TFIBDatabase;
 begin
   Result := TFIBDatabase.Create(nil);
+  UseTestAPI(Result);
   try
     Result.DBName := FDatabase.DBName;
     Result.LibraryName := FDatabase.LibraryName;

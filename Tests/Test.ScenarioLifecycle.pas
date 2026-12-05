@@ -245,6 +245,7 @@ begin
 
       Db.DBName := Database.DBName;
       Db.LibraryName := Database.LibraryName;
+      UseTestAPI(Db);
       Db.SQLDialect := 3;
       Db.DBParams.Assign(Database.DBParams);
       Tr.DefaultDatabase := Db;

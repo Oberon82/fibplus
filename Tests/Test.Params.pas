@@ -141,6 +141,7 @@ end;
 function TDatabaseParamsTests.Unopened: TFIBDatabase;
 begin
   Result := TFIBDatabase.Create(nil);
+  UseTestAPI(Result);
   Result.DBName := Database.DBName;
   Result.LibraryName := Database.LibraryName;
   Result.SQLDialect := 3;

@@ -46,6 +46,10 @@ type
     function RowCount: string;
     // the ID of the BLOB or array which the SQL selects, as the legacy API reads it
     function SelectID(const SQL: string): TISC_QUAD;
+  protected
+    // whichever API the run selects
+    function TestAPI: TFIBClientAPI; override;
+  private
     // in a transaction which is started for it; the caller frees it
     function NewQuery(const Source: TFIBDatabase; const Work: TFIBTransaction;
       const SQL: string): TFIBQuery;
@@ -306,6 +310,11 @@ begin
 end;
 
 // Components
+
+function TApiOOComponentTests.TestAPI: TFIBClientAPI;
+begin
+  Result := apiLegacy;
+end;
 
 function TApiOOComponentTests.NewOODatabase(const Source: TFIBDatabase): TFIBDatabase;
 begin

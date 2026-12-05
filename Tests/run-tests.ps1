@@ -5,6 +5,8 @@ param(
   [int]$TimeoutSeconds = 600,
   [ValidateSet('Win32', 'Win64')]
   [string]$Platform = 'Win32',
+  [ValidateSet('Legacy', 'OO')]
+  [string]$Api = 'Legacy',    # TFIBDatabase.ClientAPI of the test databases
   [switch]$Leaks                 # memory leak check of every test, see Test.LeakMonitor.pas
 )
 $bin = Join-Path $PSScriptRoot 'bin'
@@ -33,6 +35,8 @@ else {
 }
 if ($Leaks) { $env:FIB_TEST_LEAKS = '1' } else { $env:FIB_TEST_LEAKS = '' }
 
+$env:FIB_TEST_API = $Api
+
 $arguments = @("-xml:`"$xml`"", '-exitbehavior:Continue')
 if ($Filter) { $arguments += "-run:$Filter" }
 $process = Start-Process $exe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
@@ -51,7 +55,7 @@ if (-not (Test-Path $xml)) {
 [xml]$result = Get-Content $xml -Raw -Encoding UTF8
 $cases = $result.SelectNodes('//test-case')
 $failed = @($cases | Where-Object { $_.success -eq 'False' })
-Write-Output "$Platform`: $($cases.Count) tests, $($failed.Count) failed or with errors"
+Write-Output "$Platform $Api`: $($cases.Count) tests, $($failed.Count) failed or with errors"
 foreach ($case in $failed) {
   Write-Output "--- $($case.name)"
   Write-Output $case.failure.message.InnerText.Trim()

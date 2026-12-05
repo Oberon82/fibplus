@@ -124,6 +124,7 @@ end;
 function TDatabaseMethodTests.SecondDatabase: TFIBDatabase;
 begin
   Result := TFIBDatabase.Create(nil);
+  UseTestAPI(Result);
   Result.DBName := Database.DBName + '.second.fdb';
   Result.LibraryName := Database.LibraryName;
   Result.SQLDialect := 3;
@@ -532,6 +533,7 @@ procedure TDialect1Tests.Setup;
 begin
   inherited;
   FDb := TFIBDatabase.Create(nil);
+  UseTestAPI(FDb);
   FDb.DBName := Database.DBName + '.dialect1.fdb';
   FDb.LibraryName := Database.LibraryName;
   FDb.SQLDialect := 1;

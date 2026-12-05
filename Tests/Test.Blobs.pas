@@ -640,6 +640,12 @@ procedure TBlobTests.BlobExistForKnownAndUnknownID;
 var
   ID: TISC_QUAD;
 begin
+  // takes ISC handles
+  if TestAPI <> apiLegacy then
+  begin
+    Assert.Pass('legacy API only');
+    Exit;
+  end;
   InsertDoc(1, Pattern(100), '', 'a');
   SelectDoc(1);
   ID := FQuery.FieldByName('BIN').AsQuad;
@@ -658,6 +664,12 @@ var
   NumSegments, MaxSegmentSize, TotalSize, Size: Integer;
   BlobType: SmallInt;
 begin
+  // routines for BLOB handles of the ISC API
+  if TestAPI <> apiLegacy then
+  begin
+    Assert.Pass('legacy API only');
+    Exit;
+  end;
   Data := Pattern(BigSize);
   Handle := nil;
   Assert.AreEqual(0, Integer(Database.ClientLibrary.isc_create_blob2(StatusVector, @Database.Handle,

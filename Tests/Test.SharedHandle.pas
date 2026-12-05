@@ -17,6 +17,9 @@ type
     function SharedTransaction: TFIBTransaction;
     procedure Insert(Db: TFIBDatabase; Tr: TFIBTransaction; ID: Integer; const Name: string);
     function CountThrough(Tr: TFIBTransaction): Integer;
+  protected
+    // handles are shared with the ISC API only
+    function TestAPI: TFIBClientAPI; override;
   public
     [Setup]
     procedure Setup; override;
@@ -57,6 +60,11 @@ implementation
 
 uses
   System.SysUtils, System.Variants, FIB;
+
+function TSharedHandleTests.TestAPI: TFIBClientAPI;
+begin
+  Result := apiLegacy;
+end;
 
 procedure TSharedHandleTests.Setup;
 begin
