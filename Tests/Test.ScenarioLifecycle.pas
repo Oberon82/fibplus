@@ -79,6 +79,10 @@ type
     procedure PreparedQueryMovesToAnotherDatabase;
     [Test]
     procedure PreparedQueryFollowsTheDatabaseOfItsTransaction;
+    [Test]
+    procedure PreparedDataSetFollowsTheDatabaseOfItsTransaction;
+    [Test]
+    procedure PreparedDataSetWritesThroughItsNewTransaction;
 
     [Test]
     procedure FreeingDataSetInInsertStateWritesNothing;
@@ -649,6 +653,44 @@ begin
   FOwnTr.StartTransaction;
   FQuery.ExecQuery;
   Assert.AreEqual(Int64(FOwnDb.AttachmentID), FQuery.Fields[0].AsInt64);
+end;
+
+procedure TLifecycleScenarioTests.PreparedDataSetFollowsTheDatabaseOfItsTransaction;
+begin
+  OpenOwnConnection;
+  FData := TFIBDataSet.Create(nil);
+  SetupData(FData, Database, Transaction);
+  FData.SelectSQL.Text := 'SELECT CURRENT_CONNECTION AS CON FROM RDB$DATABASE';
+  Transaction.StartTransaction;
+  FData.Open;
+  FData.Close;
+  Transaction.Commit;
+
+  FData.Transaction := FOwnTr;
+  Assert.IsTrue(FData.Database = FOwnDb);
+  FOwnTr.StartTransaction;
+  FData.Open;
+  Assert.AreEqual(Int64(FOwnDb.AttachmentID), Int64(FData.FieldByName('CON').AsInteger));
+end;
+
+// the statements which write are prepared on the old connection too
+procedure TLifecycleScenarioTests.PreparedDataSetWritesThroughItsNewTransaction;
+begin
+  OpenOwnConnection;
+  FData := TFIBDataSet.Create(nil);
+  SetupData(FData, Database, Transaction);
+  Transaction.StartTransaction;
+  FData.Open;
+  InsertItem(4);
+  FData.Close;
+  Transaction.Commit;
+
+  FData.Transaction := FOwnTr;
+  FOwnTr.StartTransaction;
+  FData.Open;
+  InsertItem(5);
+  FOwnTr.Commit;
+  Assert.AreEqual('5', Items);
 end;
 
 procedure TLifecycleScenarioTests.FreeingDataSetInInsertStateWritesNothing;
