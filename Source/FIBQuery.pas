@@ -2133,7 +2133,8 @@ begin
   begin
     local_sqlind := sqlind;
     local_sqldata := sqldata;
-    Move(aValue^, FXSQLVAR^, SizeOf(TXSQLVAR));
+    // an assignment, not Move: the record is not to be treated as plain bytes
+    FXSQLVAR^ := aValue^;
     sqlind := local_sqlind;
     sqldata := local_sqldata;
 
