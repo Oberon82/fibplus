@@ -402,14 +402,14 @@ end;
 
 // Messages
 
-function VariableOf(SQLDA: PXSQLDA; Index: Integer): PXSQLVAR;
+function VariableOf(SQLDA: PXSQLDA; Index: Integer): PFIBVarData;
 begin
   Result := @SQLDA^.sqlvar[0];
   Inc(PByte(Result), Index * SizeOf(TXSQLVAR));
 end;
 
 // the bytes a value takes, of a VARCHAR only those it uses
-function DataLength(Item: PXSQLVAR; Data: Pointer): Integer;
+function DataLength(Item: PFIBVarData; Data: Pointer): Integer;
 begin
   Result := Word(Item^.sqllen);
   if Item^.sqltype and not 1 = SQL_VARYING then
@@ -452,7 +452,7 @@ constructor TFIBOOMessage.Create(const Master: IMaster; const Status: IStatus;
   SQLDA: PXSQLDA);
 var
   Builder: IMetadataBuilder;
-  Item: PXSQLVAR;
+  Item: PFIBVarData;
   I, Count, Kind: Integer;
 begin
   inherited Create;
@@ -509,7 +509,7 @@ end;
 
 procedure TFIBOOMessage.Load(SQLDA: PXSQLDA);
 var
-  Item: PXSQLVAR;
+  Item: PFIBVarData;
   I: Integer;
   IsNull: Boolean;
 begin
@@ -530,7 +530,7 @@ end;
 
 procedure TFIBOOMessage.Store(SQLDA: PXSQLDA);
 var
-  Item: PXSQLVAR;
+  Item: PFIBVarData;
   I: Integer;
   Flag: SmallInt;
 begin
@@ -568,7 +568,7 @@ procedure DescribeInto(const Metadata: IMessageMetadata; const Status: IStatus;
   end;
 
 var
-  Item: PXSQLVAR;
+  Item: PFIBVarData;
   I, Count, Kind: Integer;
 begin
   Count := Integer(Metadata.getCount(Status));

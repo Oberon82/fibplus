@@ -74,7 +74,7 @@ type
     FRelationAlias: string;
     FQuery: TFIBQuery;
     FVariantFalse, FVariantTrue: Variant;
-    FXSQLVAR: PXSQLVAR; // Point to the PXSQLVAR in the owner object
+    FXSQLVAR: PFIBVarData; // Point to the PFIBVarData in the owner object
     FParent: TFIBXSQLDA;
     // Added variables
     FIsMacro: Boolean;
@@ -131,7 +131,7 @@ type
     function BlobCodePage: Word;
     function GetAsVariant: Variant;
     function GetAsExtended: Extended;
-    function GetAsXSQLVAR: PXSQLVAR;
+    function GetAsXSQLVAR: PFIBVarData;
     function GetIsNull: Boolean;
     function GetIsNullable: Boolean;
     function GetSize: Integer;
@@ -181,7 +181,7 @@ type
 
     procedure SetAsVariant(Value: Variant);
 
-    procedure SetAsXSQLVAR(aValue: PXSQLVAR);
+    procedure SetAsXSQLVAR(aValue: PFIBVarData);
     procedure SetIsNull(aValue: Boolean);
     procedure SetIsNullable(aValue: Boolean);
     function GetScale: Integer;
@@ -247,7 +247,7 @@ type
     property AsAnsiString: AnsiString read GetAsAnsiString write SetAsAnsiString;
 
     property AsVariant: Variant read GetAsVariant write SetAsVariant;
-    property AsXSQLVAR: PXSQLVAR read GetAsXSQLVAR write SetAsXSQLVAR;
+    property AsXSQLVAR: PFIBVarData read GetAsXSQLVAR write SetAsXSQLVAR;
     property AsBoolean: Boolean read GetAsBoolean write SetAsBoolean;
     // TIME/TIMESTAMP WITH TIME ZONE.
     // AsDateTime returns the local time in the value's own time zone.
@@ -263,7 +263,7 @@ type
     property AsTimeZoneOffset: Integer read GetAsTimeZoneOffset;
     property AsTimeZoneName: string read GetAsTimeZoneName;
     property AsUTCDateTime: TDateTime read GetAsUTCDateTime;
-    property Data: PXSQLVAR read FXSQLVAR write FXSQLVAR;
+    property Data: PFIBVarData read FXSQLVAR write FXSQLVAR;
     property IsNull: Boolean read GetIsNull write SetIsNull;
     property IsNullable: Boolean read GetIsNullable write SetIsNullable;
     property Scale: Integer read GetScale write SetScale;
@@ -1629,7 +1629,7 @@ begin
     end;
 end;
 
-function TFIBXSQLVAR.GetAsXSQLVAR: PXSQLVAR;
+function TFIBXSQLVAR.GetAsXSQLVAR: PFIBVarData;
 begin
   Result := FXSQLVAR;
 end;
@@ -2123,7 +2123,7 @@ begin
   end;
 end;
 
-procedure InternalSetAsXSQLVAR(xvar: TFIBXSQLVAR; aValue: PXSQLVAR);
+procedure InternalSetAsXSQLVAR(xvar: TFIBXSQLVAR; aValue: PFIBVarData);
 var
   local_sqlind: PShort;
   local_sqldata: TFIBDataBuffer;
@@ -2195,7 +2195,7 @@ begin
       tspIsNullable: InternalSetNullable(Self, Boolean(aValue));
       tspScale: FXSQLVAR^.sqlscale := Short(Integer(aValue));
       tspValue: InternalSetValue(Self, aSQLType, aSize, aValue);
-      tspSqlVar: InternalSetAsXSQLVAR(Self, PXSQLVAR(aValue));
+      tspSqlVar: InternalSetAsXSQLVAR(Self, PFIBVarData(aValue));
     end
   else
     while (i < FParent.FEqualNames.Count) and (FParent.FEqualNames[i] = FName) do
@@ -2219,7 +2219,7 @@ begin
             else if (aSQLType <> SQL_BLOB) and (aSQLType <> SQL_ARRAY) then
               xvar.FWideTempValue := '';
           end;
-        tspSqlVar: InternalSetAsXSQLVAR(xvar, PXSQLVAR(aValue))
+        tspSqlVar: InternalSetAsXSQLVAR(xvar, PFIBVarData(aValue))
       end;
       Inc(i)
     end;
@@ -2809,7 +2809,7 @@ begin
     end;
 end;
 
-procedure TFIBXSQLVAR.SetAsXSQLVAR(aValue: PXSQLVAR);
+procedure TFIBXSQLVAR.SetAsXSQLVAR(aValue: PFIBVarData);
 begin
   SetValue(0, 0, tspSqlVar, aValue)
 end;
@@ -2866,7 +2866,7 @@ end;
 
 function TFIBXSQLVAR.CharacterSet: string;
 var
-  SqlVar: PXSQLVAR;
+  SqlVar: PFIBVarData;
 begin
   Result := '';
   if Assigned(FParent) then
@@ -5285,7 +5285,7 @@ var
 
   ParamList: TFIBXSQLDA;
   NewParams: TFIBXSQLDA;
-  tempVar, tempVar1: TXSQLVAR;
+  tempVar, tempVar1: TFIBVarData;
   ParVar, NParVar: TFIBXSQLVAR;
 
   PCount, ind: Integer;

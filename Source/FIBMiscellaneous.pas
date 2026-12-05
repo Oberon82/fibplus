@@ -2263,7 +2263,7 @@ var
   BytesRead: Integer;
   L, pc: Integer;
   CurPar: TFIBXSQLVAR;
-  SQLVAR: PXSQLVAR;
+  SQLVAR: PFIBVarData;
   i: Integer;
 
   function Skip: Short;

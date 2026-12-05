@@ -31,6 +31,11 @@ uses
   SysUtils, ibase, ib_externals, FIBPlatforms;
 
 type
+  // One column or parameter. Still the XSQLVAR of the ISC API; the name is the one the
+  // components use, so that FIBPlus can have a record of its own
+  TFIBVarData = TXSQLVAR;
+  PFIBVarData = PXSQLVAR;
+
   // One error or warning code of the status, with the arguments of its message
   TFIBApiStatusItem = record
     Code: Long;

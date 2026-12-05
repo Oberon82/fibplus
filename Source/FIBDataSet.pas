@@ -24,7 +24,7 @@ uses
   FIBPlatforms,
   FIBProps, FIBFieldsDescr, DB, FIBCacheManage,
   DBCommon, DbConsts, DBParsers,
-  FIBDatabase, FIBQuery, FIBMiscellaneous, SqlTxtRtns, FIBLists,
+  FIBDatabase, FIBQuery, FIBMiscellaneous, SqlTxtRtns, FIBLists, FIBApi,
   FIBCloneComponents,
 {$IFDEF SUPPORT_ARRAY_FIELD}FIBArray, {$ENDIF}
   FIBInterfaces, FIBEventLists, DSContainer,
@@ -728,7 +728,7 @@ type
 {$I FIBDataSetPT.inc}
 {$UNDEF FIB_INTERFACE}
   protected
-    function GetXSQLVAR(Fld: TField): TXSQLVAR;
+    function GetXSQLVAR(Fld: TField): TFIBVarData;
     function GetFieldScale(Fld: TNumericField): Short;
     function GetUpdateTransaction: TFIBTransaction;
     (*
@@ -4646,7 +4646,7 @@ end;
 {$I FIBDataSetPT.inc}
 {$UNDEF FIB_IMPLEMENT}
 
-function TFIBCustomDataSet.GetXSQLVAR(Fld: TField): TXSQLVAR;
+function TFIBCustomDataSet.GetXSQLVAR(Fld: TField): TFIBVarData;
 begin
   if (Fld = nil) or (Fld.FieldKind <> fkData) then
     begin
