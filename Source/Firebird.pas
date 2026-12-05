@@ -5,6 +5,10 @@
 {$OBJECTCHECKS OFF}
 {$ENDIF}
 
+// FIBPlus loads the client library itself: without this the unit would import
+// fb_get_master_interface from fbclient statically. The only change to the generated file.
+{$DEFINE NO_FBCLIENT}
+
 unit Firebird;
 
 interface

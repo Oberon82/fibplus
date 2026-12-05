@@ -214,6 +214,8 @@ type
 
     function fb_sqlstate(user_status: PISC_STATUS): FIBByteString;
     function fb_database_crypt_callback(StatusVector: PISC_STATUS; Callback: Pointer): ISC_STATUS;
+    // FB3: the entry point of the OO API, nil in a client without it
+    function fb_get_master_interface: Pointer;
     // Service manager functions
     function isc_service_attach(status_vector: PISC_STATUS; isc_arg2: UShort;
       isc_arg3: PAnsiChar; service_handle: PISC_SVC_HANDLE; isc_arg5: UShort;
@@ -341,6 +343,7 @@ type
     Ffb_dsql_set_timeout: Tfb_dsql_set_timeout;
     Ffb_shutdown: Tfb_shutdown;
     Ffb_database_crypt_callback: Tfb_database_crypt_callback;
+    Ffb_get_master_interface: Pointer;
     FVersion: TFIBVersion;
   private
     // calls in progress, of all threads
@@ -546,6 +549,7 @@ type
 
     function fb_sqlstate(user_status: PISC_STATUS): FIBByteString;
     function fb_database_crypt_callback(StatusVector: PISC_STATUS; Callback: Pointer): ISC_STATUS;
+    function fb_get_master_interface: Pointer;
 
   public
     constructor Create(const aLibName: string);
@@ -1792,6 +1796,7 @@ begin
     Ffb_sqlstate := TryGetProcAddr('fb_sqlstate');
     Ffb_shutdown := TryGetProcAddr('fb_shutdown');
     Ffb_database_crypt_callback := TryGetProcAddr('fb_database_crypt_callback');
+    Ffb_get_master_interface := TryGetProcAddr('fb_get_master_interface');
   end
   else
   begin
@@ -1875,6 +1880,11 @@ begin
   if not Assigned(Ffb_database_crypt_callback) then
     raise EFIBAPICallException.Create(Format(SCantFindApiProc, ['fb_database_crypt_callback', FLibraryName]));
   Result := Ffb_database_crypt_callback(StatusVector, Callback);
+end;
+
+function TFIBClientLibrary.fb_get_master_interface: Pointer;
+begin
+  Result := Ffb_get_master_interface;
 end;
 
 function TFIBClientLibrary.GetBusy: Boolean;
