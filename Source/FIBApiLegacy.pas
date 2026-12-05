@@ -38,6 +38,9 @@ function FIBLegacyAttachment(const ClientLibrary: IFIBClientLibrary;
   DBHandle: PISC_DB_HANDLE): IFIBApiAttachment;
 function FIBLegacyTransaction(const ClientLibrary: IFIBClientLibrary;
   TRHandle: PISC_TR_HANDLE): IFIBApiTransaction;
+// StmtHandle: where the handle of the statement is kept, nil before Allocate
+function FIBLegacyStatement(const ClientLibrary: IFIBClientLibrary;
+  StmtHandle: PISC_STMT_HANDLE): IFIBApiStatement;
 // A BLOB which was opened or created with a handle of the caller
 function FIBLegacyBlob(const ClientLibrary: IFIBClientLibrary;
   BlobHandle: PISC_BLOB_HANDLE): IFIBApiBlob;
@@ -106,6 +109,28 @@ type
     function Cancel: Boolean;
   end;
 
+  TFIBLegacyStatement = class(TInterfacedObject, IFIBApiStatement)
+  private
+    FClientLibrary: IFIBClientLibrary;
+    FStmtHandle: PISC_STMT_HANDLE;
+  public
+    constructor Create(const ClientLibrary: IFIBClientLibrary; StmtHandle: PISC_STMT_HANDLE);
+    function Allocate(const Attachment: IFIBApiAttachment): Boolean;
+    function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
+      Dialect: Word; Output: PXSQLDA): Boolean;
+    function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
+    function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params: PXSQLDA): Boolean;
+    function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
+      Params, Output: PXSQLDA): Boolean;
+    function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+    function CloseCursor: Boolean;
+    function Drop: Boolean;
+    function SetCursorName(const Name: FIBByteString): Boolean;
+    function SetTimeout(Milliseconds: Cardinal): Boolean;
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+  end;
+
   TFIBLegacyAttachment = class(TInterfacedObject, IFIBApiAttachment, IFIBLegacyAttachment)
   private
     FClientLibrary: IFIBClientLibrary;
@@ -130,7 +155,7 @@ type
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word): Boolean;
+      Dialect: Word; Params: PXSQLDA = nil): Boolean;
     function HandlePtr: PISC_DB_HANDLE;
   end;
 
@@ -422,6 +447,107 @@ begin
   Result := FHandlePtr;
 end;
 
+// Statement
+
+function FIBLegacyStatement(const ClientLibrary: IFIBClientLibrary;
+  StmtHandle: PISC_STMT_HANDLE): IFIBApiStatement;
+begin
+  Result := TFIBLegacyStatement.Create(ClientLibrary, StmtHandle);
+end;
+
+constructor TFIBLegacyStatement.Create(const ClientLibrary: IFIBClientLibrary;
+  StmtHandle: PISC_STMT_HANDLE);
+begin
+  inherited Create;
+  FClientLibrary := ClientLibrary;
+  FStmtHandle := StmtHandle;
+end;
+
+// The handle of a transaction of this API
+function TransactionHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
+begin
+  Result := (Transaction as IFIBLegacyTransaction).HandlePtr;
+end;
+
+function TFIBLegacyStatement.Allocate(const Attachment: IFIBApiAttachment): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_alloc_statement2(StatusVector,
+    (Attachment as IFIBLegacyAttachment).HandlePtr, FStmtHandle) = 0;
+end;
+
+function TFIBLegacyStatement.Prepare(const Transaction: IFIBApiTransaction;
+  const SQL: FIBByteString; Dialect: Word; Output: PXSQLDA): Boolean;
+begin
+  // length 0: the text is null terminated
+  Result := FClientLibrary.isc_dsql_prepare(StatusVector, TransactionHandle(Transaction),
+    FStmtHandle, 0, PAnsiChar(SQL), Dialect, Output) = 0;
+end;
+
+function TFIBLegacyStatement.DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_describe_bind(StatusVector, FStmtHandle, Dialect, Params) = 0;
+end;
+
+function TFIBLegacyStatement.DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_describe(StatusVector, FStmtHandle, Dialect, Output) = 0;
+end;
+
+function TFIBLegacyStatement.Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
+  Params: PXSQLDA): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_execute(StatusVector, TransactionHandle(Transaction),
+    FStmtHandle, Dialect, Params) = 0;
+end;
+
+function TFIBLegacyStatement.ExecuteSingleton(const Transaction: IFIBApiTransaction;
+  Dialect: Word; Params, Output: PXSQLDA): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_execute2(StatusVector, TransactionHandle(Transaction),
+    FStmtHandle, Dialect, Params, Output) = 0;
+end;
+
+function TFIBLegacyStatement.Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+var
+  Code: ISC_STATUS;
+begin
+  Code := FClientLibrary.isc_dsql_fetch(StatusVector, FStmtHandle, Dialect, Output);
+  if Code = 0 then
+    Result := frRow
+  else if Code = 100 then
+    Result := frEnd
+  else
+    Result := frError;
+end;
+
+function TFIBLegacyStatement.CloseCursor: Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_free_statement(StatusVector, FStmtHandle, DSQL_close) = 0;
+end;
+
+function TFIBLegacyStatement.Drop: Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_free_statement(StatusVector, FStmtHandle, DSQL_drop) = 0;
+end;
+
+function TFIBLegacyStatement.SetCursorName(const Name: FIBByteString): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_set_cursor_name(StatusVector, FStmtHandle,
+    PAnsiChar(Name), 0) = 0;
+end;
+
+function TFIBLegacyStatement.SetTimeout(Milliseconds: Cardinal): Boolean;
+begin
+  Result := FClientLibrary.fb_dsql_set_timeout(StatusVector, FStmtHandle, Milliseconds) = 0;
+end;
+
+function TFIBLegacyStatement.GetInfo(const Items: TBytes; Buffer: Pointer;
+  BufferSize: Integer): Boolean;
+begin
+  Result := FClientLibrary.isc_dsql_sql_info(StatusVector, FStmtHandle, Short(Length(Items)),
+    PAnsiChar(Items), Short(BufferSize), PAnsiChar(Buffer)) = 0;
+end;
+
 // BLOB
 
 function FIBLegacyBlob(const ClientLibrary: IFIBClientLibrary;
@@ -565,7 +691,7 @@ begin
 end;
 
 function TFIBLegacyAttachment.ExecuteImmediate(const Transaction: IFIBApiTransaction;
-  const SQL: FIBByteString; Dialect: Word): Boolean;
+  const SQL: FIBByteString; Dialect: Word; Params: PXSQLDA): Boolean;
 var
   NoTransaction: TISC_TR_HANDLE;
   Handle: PISC_TR_HANDLE;
@@ -576,7 +702,7 @@ begin
   else
     Handle := TRHandle(Transaction);
   Result := FClientLibrary.isc_dsql_execute_immediate(StatusVector, FDBHandle, Handle, 0,
-    PAnsiChar(SQL), Dialect, nil) = 0;
+    PAnsiChar(SQL), Dialect, Params) = 0;
 end;
 
 function TFIBLegacyAttachment.TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;

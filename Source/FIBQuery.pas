@@ -22,7 +22,7 @@ interface
 uses
   SysUtils, Classes, ibase, IB_Intf, IB_Externals, FIBPlatforms,
   DB, FIB, FIBDatabase, StdFuncs, IB_ErrorCodes, SqlTxtRtns, FIBProps,
-  FIBInterfaces
+  FIBInterfaces, FIBApi
 {$IFDEF SUPPORT_ARRAY_FIELD}, FIBArray {$ENDIF}
   , FMTBcd, Variants, FIBTypes;
 
@@ -440,6 +440,8 @@ type
     FPrepared: Boolean; // Has the query been prepared?
     FRecordCount: Integer; // How many records have been read so far?
     FHandle: TISC_STMT_HANDLE; // Once prepared, this accesses the SQL Query
+    // FHandle for the client API, kept: a fetch of each row goes through it
+    FApiStatement: IFIBApiStatement;
 
     FOnSQLChanging: TNotifyEvent; // Call this when the SQL is changing.
     FSQL: TStrings; // SQL Query (by user)
@@ -546,6 +548,9 @@ type
     procedure ReadRelationAliases;
     function FullNamesNeeded(NamesCut: Boolean): Boolean;
     procedure ReadDescribeInfo(SQLDA: TFIBXSQLDA; ReadNames: Boolean);
+    function ApiStatement: IFIBApiStatement;
+    // isc_dsql_sql_info for one item
+    function RequestInfo(Item: Byte; Buffer: Pointer; BufferSize: Integer): Boolean;
     procedure ReadParamNames;
     function DecodeName(const Name: AnsiString): string;
     procedure ConvertSQLTextToCodePage;
@@ -755,7 +760,7 @@ implementation
 
 uses
   FIBMiscellaneous, StrUtil,
-  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets, FIBApi, FIBApiLegacy
+  IBBlobFilter, FIBConsts, FIBCloneComponents, FIBCharSets, FIBApiLegacy
   // Added uses
 {$IFNDEF NO_MONITOR}
   , FIBSQLMonitor
@@ -3856,7 +3861,7 @@ begin
           begin
             if Assigned(Transaction) then
               Transaction.DoOnSQLExec(Self, koOther);
-            isc_res := Call(Database.ClientLibrary.isc_dsql_free_statement(StatusVector, @FHandle, DSQL_close), False);
+            isc_res := Call(FIBApiCode(ApiStatement.CloseCursor), False);
             if (StatusVector^ = 1) and (isc_res > 0) and not CheckStatusVector([isc_bad_stmt_handle,
               isc_dsql_cursor_close_err]) then
               IBError(Database.ClientLibrary, Self);
@@ -3923,6 +3928,7 @@ procedure TFIBQuery.DatabaseConnectionLost(Sender: TObject);
 begin
   // Close must not call the server
   FHandle := nil;
+  FApiStatement := nil;
   CloseCursor(False);
   FPrepared := False;
 end;
@@ -4317,8 +4323,9 @@ begin
   FreeHandle;
   FCallTime := FIBGetTickCount;
   try
-    Call(Database.ClientLibrary.isc_dsql_execute_immediate(StatusVector,
-      @Database.Handle, @Transaction.Handle, 0, PAnsiChar(AnsiString(FPreparedSQL)), Word(Database.SQLDialect), xSQLDA), True);
+    Call(FIBApiCode(FIBLegacyAttachment(Database.ClientLibrary, @Database.Handle).ExecuteImmediate(
+      FIBLegacyTransaction(Database.ClientLibrary, @Transaction.Handle),
+      AnsiString(FPreparedSQL), Word(Database.SQLDialect), xSQLDA)), True);
   except
     on E: Exception do
     begin
@@ -4350,7 +4357,6 @@ procedure TFIBQuery.InternalExecQuery;
 var
   fetch_res: ISC_STATUS;
   pc: Integer;
-  SV: PISC_STATUS;
   xSQLDA: PXSQLDA;
   ParamList: TFIBXSQLDA;
 
@@ -4433,12 +4439,12 @@ begin
     FCallTime := FIBGetTickCount;
 
     try
-      SV := StatusVector;
       case FSQLType of
         SQLSelect, SQLSelectForUpdate:
           begin
             StartStatisticExec(FProcessedSQL);
-            Call(Database.ClientLibrary.isc_dsql_execute(SV, TRHandle, @FHandle, Word(Database.SQLDialect), xSQLDA), True);
+            Call(FIBApiCode(ApiStatement.Execute(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+              Word(Database.SQLDialect), xSQLDA)), True);
             EndStatisticExec(FProcessedSQL);
             FOpen := True;
             FBOF := True;
@@ -4451,8 +4457,9 @@ begin
         SQLExecProcedure:
           begin
             StartStatisticExec(FProcessedSQL);
-            fetch_res := Call(Database.ClientLibrary.isc_dsql_execute2(SV,
-              TRHandle, @FHandle, Word(Database.SQLDialect), xSQLDA, FSQLRecord.FXSQLDA), False);
+            fetch_res := Call(FIBApiCode(ApiStatement.ExecuteSingleton(
+              FIBLegacyTransaction(Database.ClientLibrary, TRHandle), Word(Database.SQLDialect),
+              xSQLDA, FSQLRecord.FXSQLDA)), False);
             EndStatisticExec(FProcessedSQL);
             if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
               DoLog;
@@ -4479,8 +4486,8 @@ begin
       else
         begin
           StartStatisticExec(FProcessedSQL);
-          Call(Database.ClientLibrary.isc_dsql_execute(StatusVector, TRHandle,
-            @FHandle, Word(Database.SQLDialect), xSQLDA), True);
+          Call(FIBApiCode(ApiStatement.Execute(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+            Word(Database.SQLDialect), xSQLDA)), True);
           EndStatisticExec(FProcessedSQL);
           if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
             DoLog;
@@ -4771,7 +4778,7 @@ end;
 
 function TFIBQuery.Next: TFIBXSQLDA;
 var
-  fetch_res: ISC_STATUS;
+  Fetched: TFIBApiFetch;
   StopFetching: Boolean;
 
   procedure DoLog;
@@ -4815,12 +4822,12 @@ begin
   begin
     // Go to the next record...
     Reset8087CW;
-    fetch_res := Call(FBase.Database.ClientLibrary.isc_dsql_fetch(StatusVector,
-      @FHandle, Word(FBase.Database.SQLDialect), FSQLRecord.FXSQLDA), False);
+    Fetched := ApiStatement.Fetch(Word(FBase.Database.SQLDialect), FSQLRecord.FXSQLDA);
+    Call(FIBApiCode(Fetched = frRow), False);
 
-    if (fetch_res > 0) then
+    if (Fetched <> frRow) then
     begin
-      if (fetch_res = 100) then
+      if (Fetched = frEnd) then
         FEof := True
       else if (CheckStatusVector([isc_dsql_cursor_err])) then
         FEof := True
@@ -4864,14 +4871,17 @@ begin
     FSQLRecord.Count := 0;
     if FHandle <> nil then
     begin
-      isc_res := Call(Database.ClientLibrary.isc_dsql_free_statement(StatusVector, @FHandle, DSQL_drop), False);
-      if (StatusVector^ = 1) and (isc_res > 0) and (isc_res <> isc_bad_stmt_handle) then
+      isc_res := Call(FIBApiCode(ApiStatement.Drop), False);
+      if (StatusVector^ = 1) and (isc_res > 0) and
+        (FIBLegacyApi(Database.ClientLibrary).Status.ErrorCode <> isc_bad_stmt_handle) then
         IBError(Database.ClientLibrary, Self);
       FEof := True;
     end;
   finally
     FPrepared := False;
     FHandle := nil;
+    // the next statement may be of another client library
+    FApiStatement := nil;
   end;
 end;
 
@@ -4885,28 +4895,39 @@ begin
   Result := FBase.DBHandle;
 end;
 
-function GetNumericInfo(ClientLibrary: IFIBClientLibrary; var buffer: PAnsiChar): Integer;
+function GetNumericInfo(const Api: IFIBApi; var buffer: PAnsiChar): Integer;
 var
   L: Short;
 begin
-  if not Assigned(ClientLibrary) then
-    Result := -1
-  else
-  begin
-    L := Short(ClientLibrary.isc_vax_integer(buffer, 2));
-    Inc(buffer, 2);
-    Result := ClientLibrary.isc_vax_integer(buffer, L);
-    Inc(buffer, L);
-  end;
+  L := Short(Api.VaxInteger(buffer, 2));
+  Inc(buffer, 2);
+  Result := Api.VaxInteger(buffer, L);
+  Inc(buffer, L);
 end;
 
-function GetStringInfo(ClientLibrary: IFIBClientLibrary; var SourceBuffer: PAnsiChar): AnsiString;
+function GetStringInfo(const Api: IFIBApi; var SourceBuffer: PAnsiChar): AnsiString;
 var
   L: Integer;
 begin
-  L := ClientLibrary.isc_vax_integer(SourceBuffer, 2);
+  L := Api.VaxInteger(SourceBuffer, 2);
   SetString(Result, SourceBuffer + 2, L);
   Inc(SourceBuffer, L + 2);
+end;
+
+function TFIBQuery.ApiStatement: IFIBApiStatement;
+begin
+  if FApiStatement = nil then
+    FApiStatement := FIBLegacyStatement(Database.ClientLibrary, @FHandle);
+  Result := FApiStatement;
+end;
+
+function TFIBQuery.RequestInfo(Item: Byte; Buffer: Pointer; BufferSize: Integer): Boolean;
+var
+  Items: TBytes;
+begin
+  SetLength(Items, 1);
+  Items[0] := Item;
+  Result := ApiStatement.GetInfo(Items, Buffer, BufferSize);
 end;
 
 function TFIBQuery.DecodeName(const Name: AnsiString): string;
@@ -4957,7 +4978,8 @@ var
   RequestLength: Short;
   buffer: array [0 .. 32766] of AnsiChar;
   p: PAnsiChar;
-  Lib: IFIBClientLibrary;
+  Api: IFIBApi;
+  Items: TBytes;
   Item: Byte;
   Index, StartIndex: Integer;
   Truncated: Boolean;
@@ -4983,7 +5005,7 @@ begin
   end
   else
     DescribeItem := isc_info_sql_bind;
-  Lib := Database.ClientLibrary;
+  Api := FIBLegacyApi(Database.ClientLibrary);
   StartIndex := 1;
   repeat
     RequestLength := 0;
@@ -5010,14 +5032,16 @@ begin
     if IsSelect then
       AddItem(frb_info_sql_relation_alias);
     AddItem(isc_info_sql_describe_end);
-    Status := Lib.isc_dsql_sql_info(StatusVector, @FHandle, RequestLength, @Request[0], SizeOf(buffer), buffer);
+    SetLength(Items, RequestLength);
+    Move(Request[0], Items[0], RequestLength);
+    Status := FIBApiCode(ApiStatement.GetInfo(Items, @buffer, SizeOf(buffer)));
     Call(Status, False);
     if Status > 0 then
       Exit;
     if (buffer[0] <> AnsiChar(DescribeItem)) or (buffer[1] <> AnsiChar(isc_info_sql_describe_vars)) then
       Exit;
     p := @buffer[2];
-    GetNumericInfo(Lib, p);
+    GetNumericInfo(Api, p);
     Index := -1;
     Truncated := False;
     while not Truncated and (p^ <> AnsiChar(isc_info_end)) do
@@ -5027,10 +5051,10 @@ begin
       case Item of
         isc_info_sql_describe_end: ;
         isc_info_truncated: Truncated := True;
-        isc_info_sql_sqlda_seq: Index := GetNumericInfo(Lib, p) - 1;
+        isc_info_sql_sqlda_seq: Index := GetNumericInfo(Api, p) - 1;
         isc_info_sql_field, isc_info_sql_relation, isc_info_sql_owner, isc_info_sql_alias, frb_info_sql_relation_alias:
           begin
-            S := DecodeName(GetStringInfo(Lib, p));
+            S := DecodeName(GetStringInfo(Api, p));
             if (Index >= 0) and (Index < SQLDA.Count) then
               with SQLDA.FXSQLVARs^[Index] do
                 case Item of
@@ -5090,7 +5114,6 @@ function TFIBQuery.GetPlan: string;
 var
   Result_buffer: array [0 .. cPlanMaxLength] of AnsiChar;
   Result_length: Integer;
-  info_request: AnsiChar;
   Position: Integer;
 begin
   if (not Prepared) or (not(FSQLType in [SQLSelect, SQLSelectForUpdate,
@@ -5098,16 +5121,13 @@ begin
     Result := ''
   else
   begin
-    info_request := AnsiChar(isc_info_sql_get_plan);
-    Call(Database.ClientLibrary.isc_dsql_sql_info(StatusVector, @FHandle, 1,
-      @info_request, SizeOf(Result_buffer), Result_buffer), True);
+    Call(FIBApiCode(RequestInfo(isc_info_sql_get_plan, @Result_buffer, SizeOf(Result_buffer))), True);
     if (Result_buffer[0] <> AnsiChar(isc_info_sql_get_plan)) then
     begin
       Result := '';
       Exit;
     end;
-    Result_length := Database.ClientLibrary.isc_vax_integer
-      (@Result_buffer[1], 2);
+    Result_length := FIBLegacyApi(Database.ClientLibrary).VaxInteger(@Result_buffer[1], 2);
 
     Position := 3;
     while (Result_length > 0) and (Result_buffer[Position] in [#0, #10, #13, #9, ' ']) do
@@ -5132,19 +5152,16 @@ var
   InfoBuffer: PAnsiChar;
   AllocAddr: PAnsiChar;
 
-  info_request: AnsiChar;
   InfoLen: Short;
+  Api: IFIBApi;
 
   function ReadRequest: Integer;
   begin
-    with Database.ClientLibrary do
-    begin
-      Inc(InfoBuffer);
-      InfoLen := Short(isc_vax_integer(InfoBuffer, 2));
-      Inc(InfoBuffer, 2);
-      Result := isc_vax_integer(InfoBuffer, InfoLen);
-      Inc(InfoBuffer, InfoLen);
-    end;
+    Inc(InfoBuffer);
+    InfoLen := Short(Api.VaxInteger(InfoBuffer, 2));
+    Inc(InfoBuffer, 2);
+    Result := Api.VaxInteger(InfoBuffer, InfoLen);
+    Inc(InfoBuffer, InfoLen);
   end;
 
 begin
@@ -5153,40 +5170,37 @@ begin
   InfoBuffer := AllocMem(255);
   AllocAddr := InfoBuffer;
   try
-    with Database.ClientLibrary do
+    Api := FIBLegacyApi(Database.ClientLibrary);
+    FillChar(Result, SizeOf(Result), 0);
+
+    if not RequestInfo(isc_info_sql_records, InfoBuffer, 255) then
+      IBError(Database.ClientLibrary, Self);
+    if (InfoBuffer[0] = AnsiChar(isc_info_end)) then
+      Exit;
+    if (InfoBuffer[0] <> AnsiChar(isc_info_sql_records)) then
+      FIBError(feUnknownError, [nil]);
+    Inc(InfoBuffer);
+    InfoLen := Short(Api.VaxInteger(InfoBuffer, 2));
+    if InfoLen > 255 then
     begin
-      info_request := AnsiChar(isc_info_sql_records);
-      FillChar(Result, SizeOf(Result), 0);
-
-      if isc_dsql_sql_info(StatusVector, @FHandle, 1, @info_request, 255, InfoBuffer) > 0 then
+      InfoBuffer := AllocAddr;
+      ReallocMem(InfoBuffer, InfoLen);
+      AllocAddr := InfoBuffer;
+      if not RequestInfo(isc_info_sql_records, InfoBuffer, InfoLen) then
         IBError(Database.ClientLibrary, Self);
-      if (InfoBuffer[0] = AnsiChar(isc_info_end)) then
-        Exit;
-      if (InfoBuffer[0] <> AnsiChar(isc_info_sql_records)) then
-        FIBError(feUnknownError, [nil]);
       Inc(InfoBuffer);
-      InfoLen := Short(isc_vax_integer(InfoBuffer, 2));
-      if InfoLen > 255 then
-      begin
-        InfoBuffer := AllocAddr;
-        ReallocMem(InfoBuffer, InfoLen);
-        AllocAddr := InfoBuffer;
-        if isc_dsql_sql_info(StatusVector, @FHandle, 1, @info_request, InfoLen, InfoBuffer) > 0 then
-          IBError(Database.ClientLibrary, Self);
-        Inc(InfoBuffer);
-      end;
-      Inc(InfoBuffer, 2);
-
-      while Byte(InfoBuffer[0]) <> isc_info_end do
-        case Byte(InfoBuffer[0]) of
-          isc_info_req_insert_count: Result.Inserts := ReadRequest;
-          isc_info_req_update_count: Result.Updates := ReadRequest;
-          isc_info_req_select_count: Result.Selects := ReadRequest;
-          isc_info_req_delete_count: Result.Deletes := ReadRequest;
-        else
-          FIBError(feUnknownError, [nil]);
-        end;
     end;
+    Inc(InfoBuffer, 2);
+
+    while Byte(InfoBuffer[0]) <> isc_info_end do
+      case Byte(InfoBuffer[0]) of
+        isc_info_req_insert_count: Result.Inserts := ReadRequest;
+        isc_info_req_update_count: Result.Updates := ReadRequest;
+        isc_info_req_select_count: Result.Selects := ReadRequest;
+        isc_info_req_delete_count: Result.Deletes := ReadRequest;
+      else
+        FIBError(feUnknownError, [nil]);
+      end;
   finally
     FreeMem(AllocAddr);
   end;
@@ -5804,9 +5818,8 @@ procedure TFIBQuery.Prepare;
 var
   stmt_len: Short;
   res_buffer: array [0 .. 7] of AnsiChar;
-  type_item: AnsiChar;
   i: Integer;
-  SV: PISC_STATUS;
+  Api: IFIBApi;
   ParamsSQLDA: PXSQLDA;
   BlobValue: AnsiString;
   tmpVar: TFIBXSQLVAR;
@@ -5882,136 +5895,134 @@ begin
     if IsBlank(FProcessedSQL) then
       FIBError(feEmptyQuery, ['Prepare']);
     try
-      SV := StatusVector;
-      with Database.ClientLibrary do
+      if (not Transaction.InTransaction) then
+        Transaction.StartTransaction;
+      FApiStatement := nil;
+      Call(FIBApiCode(ApiStatement.Allocate(FIBLegacyAttachment(Database.ClientLibrary, DBHandle))), True);
+      FSQLRecord.Count := 1;
+      Call(FIBApiCode(ApiStatement.Prepare(FIBLegacyTransaction(Database.ClientLibrary, TRHandle),
+        FPreparedSQL, Word(Database.SQLDialect), FSQLRecord.FXSQLDA)), True);
+
+      (* After preparing the statement, query the stmt type and possibly
+        create a FSQLRecord "holder" *)
+      // Get the type of the statement
+      Call(FIBApiCode(RequestInfo(isc_info_sql_stmt_type, @res_buffer, SizeOf(res_buffer))), True);
+      if (res_buffer[0] <> AnsiChar(isc_info_sql_stmt_type)) then
+        FIBError(feUnknownError, [nil]);
+      Api := FIBLegacyApi(Database.ClientLibrary);
+      stmt_len := Short(Api.VaxInteger(@res_buffer[1], 2));
+      FSQLType := TFIBSQLTypes(Api.VaxInteger(@res_buffer[3], stmt_len));
+      if FSQLType = SQLSelectForUpdate then
       begin
-        if (not Transaction.InTransaction) then
-          Transaction.StartTransaction;
-        Call(isc_dsql_alloc_statement2(SV, DBHandle, @FHandle), True);
-        FSQLRecord.Count := 1;
-        Call(isc_dsql_prepare(SV, TRHandle, @FHandle, 0, PAnsiChar(FPreparedSQL), Word(Database.SQLDialect),
-          FSQLRecord.FXSQLDA), True);
+        if FCursorName = '' then
+          FCursorName := RandomString(10);
+        Call(FIBApiCode(ApiStatement.SetCursorName(AnsiString(FCursorName))), True);
+      end;
 
-        (* After preparing the statement, query the stmt type and possibly
-          create a FSQLRecord "holder" *)
-        // Get the type of the statement
-        type_item := AnsiChar(isc_info_sql_stmt_type);
-        Call(isc_dsql_sql_info(SV, @FHandle, 1, @type_item, SizeOf(res_buffer), res_buffer), True);
-        if (res_buffer[0] <> AnsiChar(isc_info_sql_stmt_type)) then
-          FIBError(feUnknownError, [nil]);
-        stmt_len := Short(isc_vax_integer(@res_buffer[1], 2));
-        FSQLType := TFIBSQLTypes(isc_vax_integer(@res_buffer[3], stmt_len));
-        if FSQLType = SQLSelectForUpdate then
-        begin
-          if FCursorName = '' then
-            FCursorName := RandomString(10);
-          Call(isc_dsql_set_cursor_name(StatusVector, @FHandle, PAnsiChar(AnsiString(FCursorName)), 0), True);
-        end;
-
-        // Done getting the type
-        case FSQLType of
-          SQLGetSegment, SQLPutSegment, SQLStartTransaction:
+      // Done getting the type
+      case FSQLType of
+        SQLGetSegment, SQLPutSegment, SQLStartTransaction:
+          begin
+            FreeHandle;
+            FIBError(feNotPermitted, [nil]);
+          end;
+        SQLInsert, SQLUpdate, SQLDelete, SQLSelect, SQLSelectForUpdate, SQLExecProcedure:
+          begin
+            // We already know how many inputs there are, so...
+            if FDiffParams then
+              ParamsSQLDA := FSQLParams.FXSQLDA
+            else
+              ParamsSQLDA := FUserSQLParams.FXSQLDA;
+            if (ParamsSQLDA <> nil) then
             begin
-              FreeHandle;
-              FIBError(feNotPermitted, [nil]);
-            end;
-          SQLInsert, SQLUpdate, SQLDelete, SQLSelect, SQLSelectForUpdate, SQLExecProcedure:
-            begin
-              // We already know how many inputs there are, so...
-              if FDiffParams then
-                ParamsSQLDA := FSQLParams.FXSQLDA
-              else
-                ParamsSQLDA := FUserSQLParams.FXSQLDA;
-              if (ParamsSQLDA <> nil) then
-              begin
-                if FDiffParams and FHaveMacros then // !!!
-                  SaveRestoreValues(FSQLParams, True);
-                if Call(isc_dsql_describe_bind(SV, @FHandle, Word(Database.SQLDialect), FSQLParams.FXSQLDA), False) > 0 then
-                  IBError(Database.ClientLibrary, Self)
-                else
-                begin
-                  if (ParamsSQLDA = FUserSQLParams.FXSQLDA) then
-                    for i := 0 to Pred(FUserSQLParams.Count) do
-                    begin
-                      tmpVar := FSQLParams.FXSQLVARs^[i];
-                      with FUserSQLParams.FXSQLVARs^[i] do
-                        if IsNull then
-                        begin
-                          FXSQLVAR^.SQLType := tmpVar.FXSQLVAR^.SQLType;
-                          FXSQLVAR^.sqlscale := tmpVar.FXSQLVAR^.sqlscale;
-                          FXSQLVAR^.sqllen := tmpVar.FXSQLVAR^.sqllen;
-                          FXSQLVAR^.SQLSubtype := tmpVar.FXSQLVAR^.SQLSubtype;
-                          FIBAlloc(FXSQLVAR^.sqldata, 0, FSQLParams[i].FXSQLVAR^.sqllen);
-                          IsNull := True
-                        end
-                        else if (tmpVar.SQLType = SQL_ARRAY) and (SQLType = SQL_BLOB) then
-                          // array ID set by AsQuad before the server type was known
-                          FXSQLVAR^.SQLType := SQL_ARRAY or (FXSQLVAR^.SQLType and 1)
-                        else if tmpVar.IsBlob and (not IsBlob or IsDeferredLongString) then
-                        begin
-                          FPrepared := True;
-                          // read before the type changes; a kept string is encoded once, below
-                          if Length(FWideTempValue) = 0 then
-                            BlobValue := AsAnsiString;
-
-                          FXSQLVAR^.SQLType := tmpVar.FXSQLVAR^.SQLType;
-                          FXSQLVAR^.sqllen := tmpVar.FXSQLVAR^.sqllen;
-                          ReallocMem(FXSQLVAR^.sqldata, tmpVar.FXSQLVAR^.sqllen);
-                          FXSQLVAR^.SQLSubtype := tmpVar.FXSQLVAR^.SQLSubtype;
-                          // the charset of a text BLOB, of the column of this occurrence
-                          FXSQLVAR^.sqlscale := tmpVar.FXSQLVAR^.sqlscale;
-                          FServerSQLType := tmpVar.SQLType;
-                          tmpVar.FServerSQLType := tmpVar.SQLType;
-                          FServerSQLSubType := tmpVar.SQLSubtype;
-                          FServerSQLScale := tmpVar.FXSQLVAR^.sqlscale;
-                          // the string is kept to read it back, the stream is freed after the execute
-                          if Length(FWideTempValue) > 0 then
-                            InternalSetAsString(@FWideTempValue, True, True)
-                          else
-                            InternalSetAsString(@BlobValue, False, True)
-                        end;
-                    end;
-                end;
-              end;
-
-              FSQLParams.Initialize;
               if FDiffParams and FHaveMacros then // !!!
-              begin
-                FPrepared := True;
-                SaveRestoreValues(FSQLParams, False);
-              end;
-              if FSQLType in [SQLSelect, SQLSelectForUpdate, SQLExecProcedure] then
-              begin
-                if FSQLRecord.FXSQLDA^.sqld > FSQLRecord.FXSQLDA^.sqln then
-                begin
-                  FSQLRecord.Count := FSQLRecord.FXSQLDA^.sqld;
-                  Call(isc_dsql_describe(SV, @FHandle, Word(Database.SQLDialect), FSQLRecord.FXSQLDA), True);
-                end
-                else if FSQLRecord.FXSQLDA^.sqld = 0 then
-                  FSQLRecord.Count := 0;
-                FSQLRecord.Initialize;
-              end
+                SaveRestoreValues(FSQLParams, True);
+              if Call(FIBApiCode(ApiStatement.DescribeInput(Word(Database.SQLDialect), FSQLParams.FXSQLDA)),
+                False) > 0 then
+                IBError(Database.ClientLibrary, Self)
               else
-                FSQLRecord.Count := 0;
-              PrepareUserParamsTypes;
-{$IFDEF SUPPORT_ARRAY_FIELD}
-              PrepareArrayFields;
-{$ENDIF}
+              begin
+                if (ParamsSQLDA = FUserSQLParams.FXSQLDA) then
+                  for i := 0 to Pred(FUserSQLParams.Count) do
+                  begin
+                    tmpVar := FSQLParams.FXSQLVARs^[i];
+                    with FUserSQLParams.FXSQLVARs^[i] do
+                      if IsNull then
+                      begin
+                        FXSQLVAR^.SQLType := tmpVar.FXSQLVAR^.SQLType;
+                        FXSQLVAR^.sqlscale := tmpVar.FXSQLVAR^.sqlscale;
+                        FXSQLVAR^.sqllen := tmpVar.FXSQLVAR^.sqllen;
+                        FXSQLVAR^.SQLSubtype := tmpVar.FXSQLVAR^.SQLSubtype;
+                        FIBAlloc(FXSQLVAR^.sqldata, 0, FSQLParams[i].FXSQLVAR^.sqllen);
+                        IsNull := True
+                      end
+                      else if (tmpVar.SQLType = SQL_ARRAY) and (SQLType = SQL_BLOB) then
+                        // array ID set by AsQuad before the server type was known
+                        FXSQLVAR^.SQLType := SQL_ARRAY or (FXSQLVAR^.SQLType and 1)
+                      else if tmpVar.IsBlob and (not IsBlob or IsDeferredLongString) then
+                      begin
+                        FPrepared := True;
+                        // read before the type changes; a kept string is encoded once, below
+                        if Length(FWideTempValue) = 0 then
+                          BlobValue := AsAnsiString;
+
+                        FXSQLVAR^.SQLType := tmpVar.FXSQLVAR^.SQLType;
+                        FXSQLVAR^.sqllen := tmpVar.FXSQLVAR^.sqllen;
+                        ReallocMem(FXSQLVAR^.sqldata, tmpVar.FXSQLVAR^.sqllen);
+                        FXSQLVAR^.SQLSubtype := tmpVar.FXSQLVAR^.SQLSubtype;
+                        // the charset of a text BLOB, of the column of this occurrence
+                        FXSQLVAR^.sqlscale := tmpVar.FXSQLVAR^.sqlscale;
+                        FServerSQLType := tmpVar.SQLType;
+                        tmpVar.FServerSQLType := tmpVar.SQLType;
+                        FServerSQLSubType := tmpVar.SQLSubtype;
+                        FServerSQLScale := tmpVar.FXSQLVAR^.sqlscale;
+                        // the string is kept to read it back, the stream is freed after the execute
+                        if Length(FWideTempValue) > 0 then
+                          InternalSetAsString(@FWideTempValue, True, True)
+                        else
+                          InternalSetAsString(@BlobValue, False, True)
+                      end;
+                  end;
+              end;
             end;
-        end;
-        if FStatementTimeout <> 0 then
-          ApplyStatementTimeout(FStatementTimeout);
-        FPrepared := True;
-{$IFNDEF NO_MONITOR}
-        if MonitoringEnabled then
-          if MonitorHook <> nil then
-            MonitorHook.SQLPrepare(Self);
+
+            FSQLParams.Initialize;
+            if FDiffParams and FHaveMacros then // !!!
+            begin
+              FPrepared := True;
+              SaveRestoreValues(FSQLParams, False);
+            end;
+            if FSQLType in [SQLSelect, SQLSelectForUpdate, SQLExecProcedure] then
+            begin
+              if FSQLRecord.FXSQLDA^.sqld > FSQLRecord.FXSQLDA^.sqln then
+              begin
+                FSQLRecord.Count := FSQLRecord.FXSQLDA^.sqld;
+                Call(FIBApiCode(ApiStatement.DescribeOutput(Word(Database.SQLDialect), FSQLRecord.FXSQLDA)), True);
+              end
+              else if FSQLRecord.FXSQLDA^.sqld = 0 then
+                FSQLRecord.Count := 0;
+              FSQLRecord.Initialize;
+            end
+            else
+              FSQLRecord.Count := 0;
+            PrepareUserParamsTypes;
+{$IFDEF SUPPORT_ARRAY_FIELD}
+            PrepareArrayFields;
 {$ENDIF}
-        DoStatisticPrepare(FProcessedSQL);
-        if Assigned(Database.SQLLogger) then
-        begin
-          Database.SQLLogger.WriteData(CmpFullName(Self), 'Prepare:', FProcessedSQL, lfQPrepare);
-        end;
+          end;
+      end;
+      if FStatementTimeout <> 0 then
+        ApplyStatementTimeout(FStatementTimeout);
+      FPrepared := True;
+{$IFNDEF NO_MONITOR}
+      if MonitoringEnabled then
+        if MonitorHook <> nil then
+          MonitorHook.SQLPrepare(Self);
+{$ENDIF}
+      DoStatisticPrepare(FProcessedSQL);
+      if Assigned(Database.SQLLogger) then
+      begin
+        Database.SQLLogger.WriteData(CmpFullName(Self), 'Prepare:', FProcessedSQL, lfQPrepare);
       end;
     except
       on E: Exception do
@@ -6162,7 +6173,7 @@ begin
     Exit;
   Database.RequireStatementTimeout(CmpPropPath(Self, 'StatementTimeout'), Value);
   if Database.Capabilities.StatementTimeout then
-    Call(Database.ClientLibrary.fb_dsql_set_timeout(StatusVector, @FHandle, Value), True);
+    Call(FIBApiCode(ApiStatement.SetTimeout(Value)), True);
 end;
 
 procedure TFIBQuery.SetStatementTimeout(Value: Cardinal);

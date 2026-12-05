@@ -9,8 +9,8 @@
 // One implementation will use the ISC API (IFIBClientLibrary), a later one the object
 // oriented API of Firebird 3.
 //
-// So far everything but statements goes through it (FIBApiLegacy). Services and events stay
-// with IFIBClientLibrary.
+// The components go through it (FIBApiLegacy). Services and events stay with
+// IFIBClientLibrary.
 //
 // Rules for all of it:
 //   - No method raises for an error of the server or the client library. It returns False
@@ -124,7 +124,38 @@ type
     function Cancel: Boolean;
   end;
 
-  // A connection to a database, without its statements for now
+  // What a fetch returned
+  TFIBApiFetch = (
+    frRow,  // the output holds the next row
+    frEnd,  // there is no further row
+    frError // see IFIBApi.Status
+  );
+
+  // A prepared statement with its cursor. TFIBXSQLDA stays the format of parameters and rows
+  IFIBApiStatement = interface
+    ['{1F8C4A2E-6B93-4D07-A5C1-3E9D7B20F648}']
+    function Allocate(const Attachment: IFIBApiAttachment): Boolean;
+    // Output receives the columns, as far as it has room
+    function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
+      Dialect: Word; Output: PXSQLDA): Boolean;
+    function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
+    function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+    // For a SELECT this opens the cursor
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params: PXSQLDA): Boolean;
+    // A statement which returns one row at once (EXECUTE PROCEDURE, RETURNING)
+    function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
+      Params, Output: PXSQLDA): Boolean;
+    function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+    function CloseCursor: Boolean;
+    function Drop: Boolean;
+    // For WHERE CURRENT OF
+    function SetCursorName(const Name: FIBByteString): Boolean;
+    function SetTimeout(Milliseconds: Cardinal): Boolean;
+    // Items and Buffer are those of isc_dsql_sql_info, the same for both APIs
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+  end;
+
+  // A connection to a database; its statements are IFIBApiStatement
   IFIBApiAttachment = interface
     ['{C6E1B7A8-0429-4F6D-9A5E-13D8C4F27B90}']
     // DatabaseName and DPB in the encoding the DPB declares
@@ -155,10 +186,10 @@ type
     // A zero ArrayID makes a new array and receives its identifier
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
-    // Runs a statement which has no parameters and returns nothing. Transaction is nil for
-    // what runs without one (SET ...) and for CREATE DATABASE, which attaches
+    // Runs a statement which returns nothing. Transaction is nil for what runs without one
+    // (SET ...) and for CREATE DATABASE, which attaches
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word): Boolean;
+      Dialect: Word; Params: PXSQLDA = nil): Boolean;
   end;
 
   // For each client library and API
