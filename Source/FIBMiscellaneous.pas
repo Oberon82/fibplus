@@ -926,7 +926,7 @@ end;
 
 procedure TFIBFieldStream.CheckHandles(ReadTransaction: Boolean = True);
 begin
-  if GetDBHandle = nil then
+  if not (Assigned(FDatabase) and FDatabase.Connected) then
   begin
     if not Assigned(Database) then
       FIBError(feDatabaseNotAssigned, ['BlobStream'])
@@ -935,17 +935,15 @@ begin
   end
   else if ReadTransaction then
   begin
-    if GetTRHandle = nil then
+    if not (Assigned(FTransaction) and FTransaction.InTransaction) then
       if not Assigned(Transaction) then
         FIBError(feTransactionNotAssigned, ['BlobStream'])
       else
         FIBError(feNotInTransaction, ['BlobStream']);
   end
-  else if GetUpdateTRHandle = nil then
-    if not Assigned(FUpdateTransaction) then
-      FIBError(feTransactionNotAssigned, ['BlobStream'])
-    else
-      FIBError(feNotInTransaction, ['BlobStream']);
+  else if not Assigned(FUpdateTransaction) and
+    not (Assigned(FTransaction) and FTransaction.InTransaction) then
+    FIBError(feTransactionNotAssigned, ['BlobStream']);
 end;
 
 function TFIBFieldStream.Read(var Buffer; Count: LongInt): LongInt;

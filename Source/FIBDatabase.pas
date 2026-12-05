@@ -159,8 +159,17 @@ type
   TFIBChangeScreenCursorEvent = procedure(NewCursor: Integer; var OldCursor: Integer) of object;
 {$ENDIF}
 
+  // Which API of the client library a database uses
+  TFIBClientAPI = (
+    apiLegacy, // the ISC API
+    // the object oriented API of Firebird 3 and later. Statements, BLOBs, arrays, events,
+    // shared handles and encryption keys do not work with it yet
+    apiOO
+  );
+
   TFIBDatabase = class(TComponent, IFIBClientLibrary, IFIBConnect)
   private
+    FClientAPI: TFIBClientAPI;
     FSQLLogger: IFIBSQLLogger;
     FSQLStatMaker: IFIBSQLStatisticsMaker;
     FUseRepositories: TFIBUseRepositories;
@@ -224,6 +233,12 @@ type
 {$ENDIF}
     procedure LoadLibrary;
     procedure CreateApi;
+    procedure SetClientAPI(Value: TFIBClientAPI);
+    // attached with either API
+    function HasHandle: Boolean;
+    procedure ForgetHandle;
+    // where the API of ClientAPI keeps the handle
+    function ApiSlot: PISC_DB_HANDLE;
     procedure SetBlobSwapSupport(const Value: TFIBBlobSwapSupport);
     procedure SetSQLLogger(const Value: IFIBSQLLogger);
     procedure SetSQLStatMaker(const Value: IFIBSQLStatisticsMaker);
@@ -241,6 +256,7 @@ type
     FDPBLength: Short; // Length of parameter buffer
     FDPBIsFirebird: Boolean; // ConnectParams.IsFirebird of FDPB
     FHandle: TISC_DB_HANDLE; // DB's handle
+    FOOHandle: Pointer; // the interface with the OO API
     FHandleIsShared: Boolean; // Is the handle shared with another DB?
     FUseLoginPrompt: Boolean; // Show a default login prompt?
     FOnConnect: TNotifyEvent; // Upon successful connection...
@@ -560,6 +576,7 @@ type
     property FIBBaseCount: Integer read GetFIBBasesCount;
     property FIBBases[Index: Integer]: TFIBBase read GetFIBBase;
 
+    // the handle of the ISC API, nil with the OO API
     property Handle: TISC_DB_HANDLE read FHandle write SetHandle;
     property HandleIsShared: Boolean read FHandleIsShared;
     property TransactionCount: Integer read GetTransactionCount;
@@ -720,6 +737,8 @@ type
 
   published
     property AutoReconnect: Boolean read FAutoReconnect write FAutoReconnect default False;
+    // The databases of one transaction need the same
+    property ClientAPI: TFIBClientAPI read FClientAPI write SetClientAPI default apiLegacy;
     property Connected: Boolean read GetConnected write SetConnected stored GetStoreConnected;
     property BlobSwapSupport: TFIBBlobSwapSupport read FBlobSwapSupport write SetBlobSwapSupport;
     property DBName: string read GetDatabaseName write SetDatabaseName;
@@ -843,13 +862,15 @@ type
     FDefaultDatabase: TFIBDatabase;
     // just like DefaultTransaction in FIBDatabase
     FHandle: TISC_TR_HANDLE; // TR's handle
+    FOOHandle: Pointer; // the interface with the OO API
     FHandleIsShared: Boolean;
     FOnTimeout: TNotifyEvent; // When the transaction times out...
     FStreamedActive: Boolean;
     FTPB: PAnsiChar; // Parameters to TR as passed to IB.
     FTPBLength: Short; // Length of parameter buffer
     FTPBCodePage: Word; // Code page of the names in FTPB
-    // over FHandle, for the client library of the main database
+    // over FHandle or FOOHandle, for the client library and the API of the main database
+    FApiKind: TFIBClientAPI;
     FApiTransaction: IFIBApiTransaction;
     FApiLibrary: IFIBClientLibrary;
     FTimer: TFIBTimer; // Timer for timing out transactions.
@@ -884,6 +905,11 @@ type
     function GetFIBBase(Index: Integer): TFIBBase; // Get the indexed Dataset.
     function GetFIBBasesCount: Integer; // Get the number of Datasets connected.
     function GetInTransaction: Boolean; // Is there an active trans?
+    function UsesOOApi: Boolean;
+    // as those of TFIBDatabase
+    function HasHandle: Boolean;
+    procedure ForgetHandle;
+    function ApiSlot: PISC_TR_HANDLE;
     function GetTimeout: Cardinal;
 
     procedure Loaded; override;
@@ -953,6 +979,7 @@ type
     property FIBBaseCount: Integer read GetFIBBasesCount;
     property FIBBases[Index: Integer]: TFIBBase read GetFIBBase;
 
+    // the handle of the ISC API, nil with the OO API
     property Handle: TISC_TR_HANDLE read FHandle write SetHandle;
     property HandleIsShared: Boolean read FHandleIsShared;
     property InTransaction: Boolean read GetInTransaction;
@@ -1108,7 +1135,7 @@ uses
   RegUtils,
 {$ENDIF}
   FIBMiscellaneous, FIBDataInfo, FIBQuery, FIBDataSet, StrUtil, FIBCacheQueries,
-  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApiLegacy;
+  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApiLegacy, FIBApiOO;
 
 type
 {$IFNDEF NO_MONITOR}
@@ -1739,7 +1766,7 @@ begin
     DefDataBase := nil;
 
   Timeout := 0;
-  if FHandle <> nil then
+  if HasHandle then
     ForceClose;
   for i := Pred(FBeforeDestroyEvents.Count) downto 0 do
     FBeforeDestroyEvents.Event[i](Self);
@@ -1906,7 +1933,7 @@ var
 begin
   if FStreamedConnected and (not Connected) then
     Loaded;
-  if FHandle = nil then
+  if not HasHandle then
     if not(csDesigning in ComponentState) and not FAutoReconnect then
       begin
         FIBError(feDatabaseClosed, [CmpFullName(Self)])
@@ -1937,7 +1964,7 @@ end;
 
 procedure TFIBDatabase.CheckInactive;
 begin
-  if FHandle <> nil then
+  if HasHandle then
     FIBError(feDatabaseOpen, [nil]);
 end;
 
@@ -2155,8 +2182,8 @@ begin
   Include(FDatabaseRunState, drsInCloseLostConnect);
   try
     // Let's avoid of calls IB Api
-    LostHandle := FHandle;
-    FHandle := nil;
+    LostHandle := ApiSlot^;
+    ForgetHandle;
     AbandonServerHandles;
     // releases the client attachment, the status stays: no error handler
     if not FHandleIsShared then
@@ -2480,7 +2507,7 @@ begin
   // Abandon: the error being raised must stay in the status
   if not FHandleIsShared then
     ApiAttachment.Abandon;
-  FHandle := nil;
+  ForgetHandle;
   FHandleIsShared := False;
   FCapabilities.Clear;
 end;
@@ -2626,7 +2653,7 @@ begin
   if FInternalTransaction.Active then
     FInternalTransaction.Commit;
   Call(FIBApiCode(ApiAttachment.DropDatabase), True);
-  FHandle := nil;
+  ForgetHandle;
   ClearMetadataCaches(Self);
   FCapabilities.Clear;
   for i := 0 to FIBBaseCount - 1 do
@@ -2658,7 +2685,7 @@ end;
 
 function TFIBDatabase.GetConnected: Boolean;
 begin
-  Result := FHandle <> nil;
+  Result := HasHandle;
 end;
 
 function TFIBDatabase.GetDatabaseName: string;
@@ -2879,11 +2906,11 @@ begin
         IBError(Self, Self)
       else
         begin
-          FHandle := nil;
+          ForgetHandle;
           FHandleIsShared := False;
         end;
     except
-      FHandle := nil;
+      ForgetHandle;
       FHandleIsShared := False;
     end;
 
@@ -2935,7 +2962,7 @@ begin
           FHandleIsShared := True;
           EndTransaction(TARollback, True);
         except
-          FHandle := nil;
+          ForgetHandle;
           FHandleIsShared := False;
           FState := tsClosed;
         end;
@@ -3174,6 +3201,8 @@ begin
     SV := StatusVector;
     // The crypt callback is per thread, set only around this attachment
     UseCryptKey := (FCryptKey <> '') or Assigned(FOnCryptKeyRequest);
+    if UseCryptKey and (FClientAPI = apiOO) then
+      FIBError(feFeatureNotSupported, ['A database encryption key', 'the OO API']);
     if UseCryptKey then
       begin
         if FCryptKeyCallback = nil then
@@ -3194,7 +3223,7 @@ begin
 
   if isc_res > 0 then
     begin
-      FHandle := nil;
+      ForgetHandle;
       if RaiseExcept then
         begin
           // More precise than the server's "missing crypt key"
@@ -3342,23 +3371,62 @@ begin
   else
     begin
       FApi := FIBLegacyApi(FClientLibrary);
-      FApiAttachment := NewApiAttachment(@FHandle);
+      FApiAttachment := NewApiAttachment(ApiSlot);
     end;
 end;
 
+// With the OO API the handle holds the interface, nil without one, as the legacy handle
 function TFIBDatabase.NewApiAttachment(HandlePtr: PISC_DB_HANDLE): IFIBApiAttachment;
 begin
-  Result := FIBLegacyAttachment(FClientLibrary, HandlePtr);
+  if FClientAPI = apiOO then
+    Result := FIBOOAttachment(FClientLibrary, PPointer(HandlePtr))
+  else
+    Result := FIBLegacyAttachment(FClientLibrary, HandlePtr);
 end;
 
 function TFIBDatabase.NewApiTransaction(HandlePtr: PISC_TR_HANDLE): IFIBApiTransaction;
 begin
-  Result := FIBLegacyTransaction(FClientLibrary, HandlePtr);
+  if FClientAPI = apiOO then
+    Result := FIBOOTransaction(FClientLibrary, PPointer(HandlePtr))
+  else
+    Result := FIBLegacyTransaction(FClientLibrary, HandlePtr);
 end;
 
 function TFIBDatabase.NewApiStatement(HandlePtr: PISC_STMT_HANDLE): IFIBApiStatement;
 begin
-  Result := FIBLegacyStatement(FClientLibrary, HandlePtr);
+  if FClientAPI = apiOO then
+    Result := FIBOOStatement
+  else
+    Result := FIBLegacyStatement(FClientLibrary, HandlePtr);
+end;
+
+procedure TFIBDatabase.SetClientAPI(Value: TFIBClientAPI);
+begin
+  if FClientAPI <> Value then
+    begin
+      CheckInactive;
+      FClientAPI := Value;
+      CreateApi;
+    end;
+end;
+
+function TFIBDatabase.HasHandle: Boolean;
+begin
+  Result := (FHandle <> nil) or (FOOHandle <> nil);
+end;
+
+procedure TFIBDatabase.ForgetHandle;
+begin
+  FHandle := nil;
+  FOOHandle := nil;
+end;
+
+function TFIBDatabase.ApiSlot: PISC_DB_HANDLE;
+begin
+  if FClientAPI = apiOO then
+    Result := PISC_DB_HANDLE(@FOOHandle)
+  else
+    Result := @FHandle;
 end;
 
 procedure TFIBDatabase.LoadLibrary;
@@ -3521,6 +3589,8 @@ end;
 
 procedure TFIBDatabase.SetHandle(Value: TISC_DB_HANDLE);
 begin
+  if (FClientAPI = apiOO) and (Value <> nil) then
+    FIBError(feFeatureNotSupported, ['A shared handle', 'the OO API']);
   if HandleIsShared then
     Close
   else
@@ -4528,7 +4598,7 @@ function TFIBDatabase.GetAttachmentID: Int64;
 begin
   // The cached value is reset whenever a new handle is obtained (Open,
   // CreateDatabase, SetHandle), so it never outlives its attachment
-  if FHandle = nil then
+  if not HasHandle then
     Result := 0
   else
     begin
@@ -4554,7 +4624,7 @@ procedure TFIBDatabase.SetSQLDialect(const Value: Integer);
 begin
   if (Value < 1) then
     FIBError(feSQLDialectInvalid, [nil]);
-  if (FHandle <> nil) and (Value > DBSQLDialect) then
+  if HasHandle and (Value > DBSQLDialect) then
     FIBError(feSQLDialectInvalid, [nil]);
   // sent in the DPB
   if FSQLDialect <> Value then
@@ -5153,7 +5223,7 @@ procedure TFIBTransaction.CheckInTransaction;
 begin
   if FStreamedActive and (not InTransaction) then
     Loaded;
-  if FHandle = nil then
+  if not HasHandle then
     FIBError(feNotInTransaction, [CmpFullName(Self)]);
 end;
 
@@ -5164,7 +5234,7 @@ var
 begin
   if FStreamedActive and (not InTransaction) then
     Loaded;
-  if (FHandle = nil) then
+  if not HasHandle then
     if not(csDesigning in ComponentState) then
       begin
         NeedAutoStart := True;
@@ -5185,7 +5255,7 @@ end;
 
 procedure TFIBTransaction.CheckNotInTransaction;
 begin
-  if (FHandle <> nil) then
+  if HasHandle then
     FIBError(feInTransaction, [CmpFullName(Self)]);
 end;
 
@@ -5319,7 +5389,7 @@ begin
           DoBefore;
           if HandleIsShared then
             begin
-              FHandle := nil;
+              ForgetHandle;
               FHandleIsShared := False;
               Status := 0;
             end
@@ -5330,7 +5400,7 @@ begin
           if ((Force) and (Status > 0)) then
             Status := Call(FIBApiCode(ApiTransaction.Rollback), False);
           if Force then
-            FHandle := nil
+            ForgetHandle
           else if (Status > 0) then
             IBError(MainDatabase, Self);
           DoAfter;
@@ -5427,7 +5497,7 @@ end;
 
 function TFIBTransaction.GetInTransaction: Boolean;
 begin
-  Result := (FHandle <> nil);
+  Result := HasHandle;
 end;
 
 function TFIBTransaction.ApiTransaction: IFIBApiTransaction;
@@ -5435,12 +5505,41 @@ var
   Db: TFIBDatabase;
 begin
   Db := MainDatabase;
-  if (FApiTransaction = nil) or (Pointer(FApiLibrary) <> Pointer(Db.ClientLibrary)) then
+  if (FApiTransaction = nil) or (Pointer(FApiLibrary) <> Pointer(Db.ClientLibrary)) or
+    (FApiKind <> Db.ClientAPI) then
     begin
-      FApiTransaction := Db.NewApiTransaction(@FHandle);
+      FApiTransaction := Db.NewApiTransaction(ApiSlot);
       FApiLibrary := Db.ClientLibrary;
+      FApiKind := Db.ClientAPI;
     end;
   Result := FApiTransaction;
+end;
+
+function TFIBTransaction.UsesOOApi: Boolean;
+var
+  Db: TFIBDatabase;
+begin
+  Db := MainDatabase;
+  Result := (Db <> nil) and (Db.ClientAPI = apiOO);
+end;
+
+function TFIBTransaction.HasHandle: Boolean;
+begin
+  Result := (FHandle <> nil) or (FOOHandle <> nil);
+end;
+
+procedure TFIBTransaction.ForgetHandle;
+begin
+  FHandle := nil;
+  FOOHandle := nil;
+end;
+
+function TFIBTransaction.ApiSlot: PISC_TR_HANDLE;
+begin
+  if UsesOOApi then
+    Result := PISC_TR_HANDLE(@FOOHandle)
+  else
+    Result := @FHandle;
 end;
 
 function TFIBTransaction.FindDatabase(db: TFIBDatabase): Integer;
@@ -5602,6 +5701,8 @@ end;
 
 procedure TFIBTransaction.SetHandle(Value: TISC_TR_HANDLE);
 begin
+  if (Value <> nil) and UsesOOApi then
+    FIBError(feFeatureNotSupported, ['A shared handle', 'the OO API']);
   if (HandleIsShared) then
     EndTransaction(TimeoutAction, True)
   else
@@ -5662,6 +5763,9 @@ begin
       Databases[i].CheckActive(not(trsInLoaded in FTransactionRunStates));
       if not Databases[i].Connected then
         FIBError(feDatabaseClosed, [CmpFullName(Databases[i])]);
+      if Databases[i].ClientAPI <> MainDatabase.ClientAPI then
+        FIBError(feFeatureNotSupported,
+          ['A transaction over databases with different ClientAPI', 'FIBPlus']);
     end;
   ServerIsFB21OrMore := MainDatabase.FIsFB21OrMore;
   (*
@@ -5733,7 +5837,7 @@ begin
 
         if Call(FIBApiCode(ApiTransaction.Start(Parts)), False) > 0 then
           begin
-            FHandle := nil;
+            ForgetHandle;
             IBError(MainDatabase, Self);
           end;
         for i := Pred(FAfterStartTransactionEvents.Count) downto 0 do
@@ -5840,7 +5944,7 @@ begin
       Result := FTransactionID;
       Exit;
     end;
-  if FHandle = nil then
+  if not HasHandle then
     begin
       Result := 0;
       Exit;

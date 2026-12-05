@@ -53,6 +53,8 @@ contains
   FIB in '..\Source\FIB.pas',
   FIBApi in '..\Source\FIBApi.pas',
   FIBApiLegacy in '..\Source\FIBApiLegacy.pas',
+  Firebird in '..\Source\Firebird.pas',
+  FIBApiOO in '..\Source\FIBApiOO.pas',
   SIBEABase in '..\Source\SIBEABase.pas',
   pFIBDataSet in '..\Source\pFIBDataSet.pas',
   DSContainer in '..\Source\DSContainer.pas',

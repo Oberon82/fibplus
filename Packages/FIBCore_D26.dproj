@@ -151,6 +151,8 @@
         <DCCReference Include="..\Source\FIB.pas"/>
         <DCCReference Include="..\Source\FIBApi.pas"/>
         <DCCReference Include="..\Source\FIBApiLegacy.pas"/>
+        <DCCReference Include="..\Source\Firebird.pas"/>
+        <DCCReference Include="..\Source\FIBApiOO.pas"/>
         <DCCReference Include="..\Source\SIBEABase.pas"/>
         <DCCReference Include="..\Source\pFIBDataSet.pas"/>
         <DCCReference Include="..\Source\DSContainer.pas"/>

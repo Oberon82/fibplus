@@ -42,6 +42,9 @@ type
     function GetIBClientMinorVersion: Integer; deprecated;
     function GetVersion: TFIBVersion;
     function GetBusy: Boolean;
+    // Counts a call in progress which is not made through this interface (OO API)
+    procedure BeginCall;
+    procedure EndCall;
     function isc_attach_database(status_vector: PISC_STATUS;
       db_name_length: Short; db_name: PAnsiChar; db_handle: PISC_DB_HANDLE;
       parm_buffer_length: Short; parm_buffer: PAnsiChar): ISC_STATUS;
