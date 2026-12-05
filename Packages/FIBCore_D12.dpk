@@ -48,6 +48,8 @@ contains
   FIBMiscellaneous in '..\Source\FIBMiscellaneous.pas',
   FIBCacheQueries in '..\Source\FIBCacheQueries.pas',
   FIB in '..\Source\FIB.pas',
+  FIBApi in '..\Source\FIBApi.pas',
+  FIBApiLegacy in '..\Source\FIBApiLegacy.pas',
   SIBEABase in '..\Source\SIBEABase.pas',
   pFIBDataSet in '..\Source\pFIBDataSet.pas',
   DSContainer in '..\Source\DSContainer.pas',

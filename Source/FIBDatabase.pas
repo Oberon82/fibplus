@@ -1081,7 +1081,7 @@ uses
   RegUtils,
 {$ENDIF}
   FIBMiscellaneous, FIBDataInfo, FIBQuery, FIBDataSet, StrUtil, FIBCacheQueries,
-  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes;
+  FIBConsts, FIBTypes, FIBCharSets, IB_ErrorCodes, FIBApiLegacy;
 
 type
 {$IFNDEF NO_MONITOR}
@@ -1866,7 +1866,7 @@ begin
   if Warning = nil then
     Exit;
   // the caller that reported a warning consumes it: the enclosing Call does not report it again
-  StatusVectorArray^[2] := isc_arg_end;
+  FIBLegacyApi(Self).Status.ClearWarnings;
   try
     FOnWarning(Sender, Warning);
   finally

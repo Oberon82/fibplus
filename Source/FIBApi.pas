@@ -1,0 +1,136 @@
+{***************************************************************}
+{ FIBPlus - component library for direct access to Firebird and }
+{ InterBase databases                                           }
+{                                                               }
+{  Please see the file License.txt for full license information }
+{***************************************************************}
+
+// What the components need from a client library, whichever API it is reached through.
+// One implementation will use the ISC API (IFIBClientLibrary), a later one the object
+// oriented API of Firebird 3.
+//
+// So far the errors and warnings go through it (FIBApiLegacy). BLOBs and array slices are
+// declared but not used yet, attachments and transactions have only what those need, statements
+// are not here yet.
+//
+// Rules for all of it:
+//   - No method raises for an error of the server or the client library. It returns False
+//     and IFIBApi.Status describes the error; the component decides whether to raise,
+//     to call the error handler or to go on.
+//   - The status belongs to the calling thread and lasts until its next call.
+//   - Releasing an interface does not call the server. Its owner closes what it opened:
+//     after a lost connection there may be nothing to call.
+//   - Server text is passed as bytes; the component knows its character set.
+
+unit FIBApi;
+
+interface
+
+{$I FIB.inc}
+
+uses
+  SysUtils, ibase, ib_externals, FIBPlatforms;
+
+type
+  // One error or warning code of the status, with the arguments of its message
+  TFIBApiStatusItem = record
+    Code: Long;
+    Texts: array of FIBByteString;
+    Numbers: array of Long;
+  end;
+
+  TFIBApiStatusItems = array of TFIBApiStatusItem;
+
+  // One line of the message as the client library words it
+  TFIBApiMessage = record
+    Text: FIBByteString;
+    // True for the text of an operating system error: it is in the system code page,
+    // not in the character set of the server messages
+    SystemText: Boolean;
+  end;
+
+  TFIBApiMessages = array of TFIBApiMessage;
+
+  // The outcome of the last call of the calling thread
+  IFIBApiStatus = interface
+    ['{7D0A3E52-8C1F-4B7A-9E64-2F5B1C8A4D10}']
+    function HasError: Boolean;
+    // A call which succeeded with warnings
+    function HasWarning: Boolean;
+    // The first error code, 0 without an error
+    function ErrorCode: Long;
+    // True when one of the error codes is among Codes; warnings do not count
+    function HasCode(const Codes: array of Long): Boolean;
+    function SQLCode: Long;
+    function SQLState: FIBByteString;
+    // The general text which belongs to an SQLCODE
+    function SQLMessage(ASQLCode: Long): FIBByteString;
+    function Errors: TFIBApiStatusItems;
+    function Warnings: TFIBApiStatusItems;
+    // The lines of the errors, or of the warnings when there is no error
+    function Messages: TFIBApiMessages;
+    // Whoever reported the warnings takes them, so an outer call does not report them again
+    procedure ClearWarnings;
+  end;
+
+  // For now only what BLOBs and arrays are opened in
+  IFIBApiTransaction = interface
+    ['{3B9F6C04-1D7E-4A25-B8C3-90E4F2A6D711}']
+    function Active: Boolean;
+  end;
+
+  // What a read returned
+  TFIBApiBlobRead = (
+    brComplete, // a segment, or the rest of one
+    brPartial,  // the buffer is full, the segment goes on
+    brEnd,      // there is nothing more
+    brError     // see IFIBApi.Status
+  );
+
+  // An open BLOB, for reading or for writing
+  IFIBApiBlob = interface
+    ['{A2C84E19-5F30-4D8B-86A1-7B3D0E9C5214}']
+    // False after Close or Cancel has succeeded
+    function IsOpen: Boolean;
+    // Count is the number of bytes put in Buffer, valid except for brError
+    function Read(Buffer: Pointer; Size: Word; out Count: Word): TFIBApiBlobRead;
+    // Adds one segment
+    function Write(Buffer: Pointer; Count: Word): Boolean;
+    // Items and Buffer are those of isc_blob_info, the same for both APIs
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+    // Keeps what was written. A BLOB which failed to close stays open
+    function Close: Boolean;
+    // Drops what was written
+    function Cancel: Boolean;
+  end;
+
+  // For now only what BLOBs and arrays need
+  IFIBApiAttachment = interface
+    ['{C6E1B7A8-0429-4F6D-9A5E-13D8C4F27B90}']
+    // An empty BPB opens the value as stored
+    function OpenBlob(const Transaction: IFIBApiTransaction; const BlobID: TISC_QUAD;
+      const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+    // BlobID receives the identifier to store in a row
+    function CreateBlob(const Transaction: IFIBApiTransaction; out BlobID: TISC_QUAD;
+      const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
+    // ReturnLength is the number of bytes read, 0 for a NULL array.
+    // SDL is the slice description, the same for both APIs
+    function GetSlice(const Transaction: IFIBApiTransaction; const ArrayID: TISC_QUAD;
+      const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer;
+      out ReturnLength: Integer): Boolean;
+    // A zero ArrayID makes a new array and receives its identifier
+    function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
+      const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
+  end;
+
+  // For each client library and API
+  IFIBApi = interface
+    ['{5E4D91B3-7A06-4C2E-B1F8-6A29D3C0E845}']
+    function Status: IFIBApiStatus;
+    // A number of an information buffer, least significant byte first (isc_vax_integer)
+    function VaxInteger(Buffer: Pointer; Length: Word): Long;
+  end;
+
+implementation
+
+end.

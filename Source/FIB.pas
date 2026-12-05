@@ -49,7 +49,6 @@ type
     FMsg: string;
     FSQLState: FIBByteString;
     SenderObj: TObject;
-    procedure ReadStatusVector(Status: PISC_STATUS; CodePage: Word);
     procedure RebuildMessage;
     procedure SetSQLMessage(Value: string);
     procedure SetIBMessage(Value: string);
@@ -412,7 +411,8 @@ type
 implementation
 
 uses
-  IB_ErrorCodes, FIBErrorHandler, StdFuncs, StrUtil, FIBDatabase, FIBCharSets;
+  IB_ErrorCodes, FIBErrorHandler, StdFuncs, StrUtil, FIBDatabase, FIBCharSets,
+  FIBApi, FIBApiLegacy;
 
 var
   IBErrorHandler: TFIBErrorHandler;
@@ -481,98 +481,24 @@ begin
     Result := DecodeString(Buffer, Length, CodePage);
 end;
 
-// The client writes the text of an operating system error code in the system code page
-function StatusItemCodePage(Status: PISC_STATUS; CodePage: Word): Word;
-begin
-  case Long(Status^) of
-    isc_arg_unix, isc_arg_dos, isc_arg_win32:
-      Result := FIBCodePageSystem;
-  else
-    Result := CodePage;
-  end;
-end;
-
-// Every gds code of the status vector and the string and number arguments that follow it; warnings are skipped
-procedure EFIBError.ReadStatusVector(Status: PISC_STATUS; CodePage: Word);
+// The codes of Items and their arguments, decoded
+procedure ReadStatusItems(Error: EFIBError; const Items: TFIBApiStatusItems; CodePage: Word);
 var
-  Count, Target, Len: Integer;
-  Argument: AnsiString;
-  Warnings: Boolean;
-
-  procedure AddArgument;
-  var
-    Last: NativeInt;
-  begin
-    if Target < 0 then
-      Exit;
-    Last := Length(FErrorArguments[Target]);
-    SetLength(FErrorArguments[Target], Last + 1);
-    FErrorArguments[Target][Last] := DecodeStatusText(PAnsiChar(Argument), Length(Argument), CodePage);
-  end;
-
-  procedure AddNumber(Number: Long);
-  var
-    Last: NativeInt;
-  begin
-    if Target < 0 then
-      Exit;
-    Last := Length(FErrorNumbers[Target]);
-    SetLength(FErrorNumbers[Target], Last + 1);
-    FErrorNumbers[Target][Last] := Number;
-  end;
-
+  I, J: Integer;
 begin
-  Warnings := Self is EFIBServerWarning;
-  Count := 0;
-  Target := -1;
-  FErrorCodes := nil;
-  FErrorArguments := nil;
-  FErrorNumbers := nil;
-  while Status^ <> isc_arg_end do
-    // an argument type code: small on Win64 too
-    case Long(Status^) of
-      // an error keeps the error codes, a warning the warning codes
-      isc_arg_gds, isc_arg_warning:
-        if (Long(Status^) = isc_arg_warning) = Warnings then
-        begin
-          Inc(Status);
-          SetLength(FErrorCodes, Count + 1);
-          SetLength(FErrorArguments, Count + 1);
-          SetLength(FErrorNumbers, Count + 1);
-          FErrorCodes[Count] := Long(Status^);
-          Target := Count;
-          Inc(Count);
-          Inc(Status);
-        end
-        else
-        begin
-          Target := -1;
-          Inc(Status, 2);
-        end;
-      isc_arg_string:
-        begin
-          Inc(Status);
-          Argument := PAnsiChar(Status^);
-          AddArgument;
-          Inc(Status);
-        end;
-      isc_arg_cstring:
-        begin
-          Inc(Status);
-          Len := Integer(Status^);
-          Inc(Status);
-          SetString(Argument, PAnsiChar(Status^), Len);
-          AddArgument;
-          Inc(Status);
-        end;
-      isc_arg_number:
-        begin
-          Inc(Status);
-          AddNumber(Long(Status^));
-          Inc(Status);
-        end;
-    else
-      Inc(Status, 2); // interpreted, sql_state, system codes: one value
+  SetLength(Error.FErrorCodes, Length(Items));
+  SetLength(Error.FErrorArguments, Length(Items));
+  SetLength(Error.FErrorNumbers, Length(Items));
+  for I := 0 to High(Items) do
+    begin
+      Error.FErrorCodes[I] := Items[I].Code;
+      SetLength(Error.FErrorArguments[I], Length(Items[I].Texts));
+      for J := 0 to High(Items[I].Texts) do
+        Error.FErrorArguments[I][J] := DecodeStatusText(PAnsiChar(Items[I].Texts[J]),
+          Length(Items[I].Texts[J]), CodePage);
+      SetLength(Error.FErrorNumbers[I], Length(Items[I].Numbers));
+      for J := 0 to High(Items[I].Numbers) do
+        Error.FErrorNumbers[I][J] := Items[I].Numbers[J];
     end;
 end;
 
@@ -595,30 +521,27 @@ type
 function StatusVectorError(ErrorClass: TFIBErrorClass; ClientLibrary: IFIBClientLibrary;
   Sender: TObject): EFIBError;
 var
+  Status: IFIBApiStatus;
   SQLCode: Long;
-  local_buffer: array [0 .. FIBHugeLocalBufferLength - 1] of AnsiChar;
   IBMessageText: string;
   SQLMessageText: string;
-  status_vector: PISC_STATUS;
   IBErrorMessages: TFIBErrorMessageOptions;
   tmpStr: string;
-  L: Integer;
+  ServerLines: TFIBApiMessages;
+  I: Integer;
   ErrorSQLState: FIBByteString;
   CodePage, ItemCodePage: Word;
 begin
-  status_vector := StatusVector;
+  Status := FIBLegacyApi(ClientLibrary).Status;
   IBErrorMessages := GetIBErrorMessages;
-  SQLCode := ClientLibrary.isc_sqlcode(status_vector);
-  ErrorSQLState := ClientLibrary.fb_sqlstate(status_vector);
+  SQLCode := Status.SQLCode;
+  ErrorSQLState := Status.SQLState;
   CodePage := StatusVectorCodePage(Sender);
   SQLMessageText := '';
   // the SQL message (a warning has no SQLCODE)
   if (ShowSQLMessage in IBErrorMessages) and (SQLCode <> 0) then
     begin
-      // SQLCODE is -999..100
-      ClientLibrary.isc_sql_interprete(Short(SQLCode), local_buffer, FIBBigLocalBufferLength);
-
-      SQLMessageText := string(local_buffer);
+      SQLMessageText := string(PAnsiChar(Status.SQLMessage(SQLCode)));
       SQLMessageText := ReplaceStr(SQLMessageText, '\n', '');
       if Length(SQLMessageText) > 0 then
         begin
@@ -635,11 +558,14 @@ begin
     IBMessageText := '';
   if (ShowIBMessage in IBErrorMessages) then
     begin
-      ItemCodePage := StatusItemCodePage(status_vector, CodePage);
-      L := ClientLibrary.fb_Interpret(local_buffer, FIBHugeLocalBufferLength, @status_vector);
-      while (L > 0) do
+      ServerLines := Status.Messages;
+      for I := 0 to High(ServerLines) do
         begin
-          tmpStr := DecodeStatusText(local_buffer, L, ItemCodePage);
+          if ServerLines[I].SystemText then
+            ItemCodePage := FIBCodePageSystem
+          else
+            ItemCodePage := CodePage;
+          tmpStr := DecodeStatusText(PAnsiChar(ServerLines[I].Text), Length(ServerLines[I].Text), ItemCodePage);
 
           if Length(tmpStr) > 0 then
             begin
@@ -650,13 +576,15 @@ begin
                 IBMessageText := IBMessageText + '.';
               IBMessageText := IBMessageText + CRLF;
             end;
-          ItemCodePage := StatusItemCodePage(status_vector, CodePage);
-          L := ClientLibrary.fb_Interpret(local_buffer, FIBHugeLocalBufferLength, @status_vector);
         end;
     end;
   Result := ErrorClass.CreateEx(SQLCode, IBMessageText, SQLMessageText, '', Sender);
   Result.FSQLState := ErrorSQLState;
-  Result.ReadStatusVector(StatusVector, CodePage);
+  // an error keeps the error codes, a warning the warning codes
+  if Result is EFIBServerWarning then
+    ReadStatusItems(Result, Status.Warnings, CodePage)
+  else
+    ReadStatusItems(Result, Status.Errors, CodePage);
 end;
 
 procedure IBError(ClientLibrary: IFIBClientLibrary; Sender: TObject);
@@ -679,18 +607,9 @@ begin
     InterBaseError.Free;
 end;
 
-// A call that succeeded leaves isc_arg_gds, 0 and then the warnings
-function StatusVectorHasWarning: Boolean;
-var
-  V: PFIBStatusVector;
-begin
-  V := @FStatusVector;
-  Result := (V^[0] = isc_arg_gds) and (V^[1] = 0) and (V^[2] = isc_arg_warning);
-end;
-
 function IBWarning(ClientLibrary: IFIBClientLibrary; Sender: TObject): EFIBServerWarning;
 begin
-  if StatusVectorHasWarning then
+  if FIBLegacyApi(ClientLibrary).Status.HasWarning then
     Result := EFIBServerWarning(StatusVectorError(EFIBServerWarning, ClientLibrary, Sender))
   else
     Result := nil;
