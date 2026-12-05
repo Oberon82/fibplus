@@ -57,6 +57,7 @@ type
     // IFIBApi
     function Status: IFIBApiStatus;
     function VaxInteger(Buffer: Pointer; Length: Word): Long;
+    function PortableInteger(Buffer: Pointer; Length: Word): Int64;
     // IFIBApiStatus
     function HasError: Boolean;
     function HasWarning: Boolean;
@@ -112,6 +113,13 @@ type
     function TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
   public
     constructor Create(const ClientLibrary: IFIBClientLibrary; DBHandle: PISC_DB_HANDLE);
+    function Attach(const DatabaseName: FIBByteString; DPB: Pointer; DPBLength: Integer): Boolean;
+    function Detach: Boolean;
+    function DropDatabase: Boolean;
+    procedure Abandon;
+    function Ping: ISC_STATUS;
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+    function CancelOperation(Option: Word): Boolean;
     function OpenBlob(const Transaction: IFIBApiTransaction; const BlobID: TISC_QUAD;
       const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
     function CreateBlob(const Transaction: IFIBApiTransaction; out BlobID: TISC_QUAD;
@@ -145,6 +153,11 @@ end;
 function TFIBLegacyApi.VaxInteger(Buffer: Pointer; Length: Word): Long;
 begin
   Result := FClientLibrary.isc_vax_integer(PAnsiChar(Buffer), Short(Length));
+end;
+
+function TFIBLegacyApi.PortableInteger(Buffer: Pointer; Length: Word): Int64;
+begin
+  Result := FClientLibrary.isc_portable_integer(PAnsiChar(Buffer), Short(Length));
 end;
 
 function TFIBLegacyApi.HasError: Boolean;
@@ -496,6 +509,56 @@ begin
   FDBHandle := DBHandle;
 end;
 
+function TFIBLegacyAttachment.Attach(const DatabaseName: FIBByteString; DPB: Pointer;
+  DPBLength: Integer): Boolean;
+begin
+  // length 0: the name is null terminated
+  Result := FClientLibrary.isc_attach_database(StatusVector, 0, PAnsiChar(DatabaseName), FDBHandle,
+    Short(DPBLength), PAnsiChar(DPB)) = 0;
+end;
+
+function TFIBLegacyAttachment.Detach: Boolean;
+begin
+  Result := FClientLibrary.isc_detach_database(StatusVector, FDBHandle) = 0;
+end;
+
+function TFIBLegacyAttachment.DropDatabase: Boolean;
+begin
+  Result := FClientLibrary.isc_drop_database(StatusVector, FDBHandle) = 0;
+end;
+
+procedure TFIBLegacyAttachment.Abandon;
+var
+  OwnStatus: TFIBStatusVector;
+begin
+  FClientLibrary.isc_detach_database(PISC_STATUS(@OwnStatus), FDBHandle);
+end;
+
+function TFIBLegacyAttachment.Ping: ISC_STATUS;
+var
+  OwnStatus: TFIBStatusVector;
+  Item: AnsiChar;
+  Buffer: array [0 .. 31] of AnsiChar;
+begin
+  Result := 0;
+  Item := AnsiChar(isc_info_base_level);
+  if FClientLibrary.isc_database_info(PISC_STATUS(@OwnStatus), FDBHandle, 1, @Item,
+    SizeOf(Buffer), Buffer) > 0 then
+    Result := OwnStatus[1];
+end;
+
+function TFIBLegacyAttachment.GetInfo(const Items: TBytes; Buffer: Pointer;
+  BufferSize: Integer): Boolean;
+begin
+  Result := FClientLibrary.isc_database_info(StatusVector, FDBHandle, Short(Length(Items)),
+    PAnsiChar(Items), Short(BufferSize), PAnsiChar(Buffer)) = 0;
+end;
+
+function TFIBLegacyAttachment.CancelOperation(Option: Word): Boolean;
+begin
+  Result := FClientLibrary.fb_cancel_operation(StatusVector, FDBHandle, Option) = 0;
+end;
+
 function TFIBLegacyAttachment.HandlePtr: PISC_DB_HANDLE;
 begin
   Result := FDBHandle;
@@ -503,9 +566,17 @@ end;
 
 function TFIBLegacyAttachment.ExecuteImmediate(const Transaction: IFIBApiTransaction;
   const SQL: FIBByteString; Dialect: Word): Boolean;
+var
+  NoTransaction: TISC_TR_HANDLE;
+  Handle: PISC_TR_HANDLE;
 begin
-  Result := FClientLibrary.isc_dsql_execute_immediate(StatusVector, FDBHandle,
-    TRHandle(Transaction), 0, PAnsiChar(SQL), Dialect, nil) = 0;
+  NoTransaction := nil;
+  if Transaction = nil then
+    Handle := @NoTransaction
+  else
+    Handle := TRHandle(Transaction);
+  Result := FClientLibrary.isc_dsql_execute_immediate(StatusVector, FDBHandle, Handle, 0,
+    PAnsiChar(SQL), Dialect, nil) = 0;
 end;
 
 function TFIBLegacyAttachment.TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;

@@ -312,6 +312,11 @@ type
     procedure SetDefaultUpdateTransaction(Value: TFIBTransaction);
     procedure CreateTimeoutTimer;
     procedure SetHandle(Value: TISC_DB_HANDLE);
+    // isc_database_info for one item, an error code for Call
+    function RequestInfo(Item: AnsiChar; Buffer: PAnsiChar; BufferSize: Integer): ISC_STATUS;
+    // numbers of an information buffer
+    function VaxInteger(Buffer: PAnsiChar; Length: Word): Long;
+    function PortableInteger(Buffer: PAnsiChar; Length: Word): Int64;
     procedure SetTimeout(Value: Cardinal);
     procedure SetDesignDBOptions(Value: TFIBDesignDBOptions);
     procedure TimeoutConnection(Sender: TObject);
@@ -1540,12 +1545,9 @@ begin
 end;
 
 procedure TFIBSession.Execute(const SQL: AnsiString);
-var
-  NilTransaction: TISC_TR_HANDLE;
 begin
-  NilTransaction := nil;
-  FDatabase.Call(FDatabase.FClientLibrary.isc_dsql_execute_immediate(StatusVector,
-    @FDatabase.FHandle, @NilTransaction, 0, PAnsiChar(SQL), Word(FDatabase.SQLDialect), nil), True);
+  FDatabase.Call(FIBApiCode(FIBLegacyAttachment(FDatabase.FClientLibrary, @FDatabase.FHandle)
+    .ExecuteImmediate(nil, SQL, Word(FDatabase.SQLDialect))), True);
 {$IFNDEF NO_MONITOR}
   if MonitoringEnabled then
     if MonitorHook <> nil then
@@ -2122,7 +2124,6 @@ end;
 procedure TFIBDatabase.CloseLostConnect;
 var
   LostHandle: TISC_DB_HANDLE;
-  Status: TFIBStatusVector;
 begin
   // closed already or being closed
   if not Connected or (drsInCloseLostConnect in FDatabaseRunState) then
@@ -2133,9 +2134,9 @@ begin
     LostHandle := FHandle;
     FHandle := nil;
     AbandonServerHandles;
-    // releases the client attachment, own status vector: no error handler
+    // releases the client attachment, the status stays: no error handler
     if not FHandleIsShared then
-      FClientLibrary.isc_detach_database(PISC_STATUS(@Status), @LostHandle);
+      FIBLegacyAttachment(FClientLibrary, @LostHandle).Abandon;
     FHandleIsShared := False;
   finally
     Exclude(FDatabaseRunState, drsInCloseLostConnect);
@@ -2451,12 +2452,10 @@ begin
 end;
 
 procedure TFIBDatabase.DropAttachment;
-var
-  Status: TFIBStatusVector;
 begin
-  // own status vector: the one being raised must stay intact
+  // Abandon: the error being raised must stay in the status
   if not FHandleIsShared then
-    FClientLibrary.isc_detach_database(PISC_STATUS(@Status), @FHandle);
+    FIBLegacyAttachment(FClientLibrary, @FHandle).Abandon;
   FHandle := nil;
   FHandleIsShared := False;
   FCapabilities.Clear;
@@ -2553,7 +2552,6 @@ end;
 
 procedure TFIBDatabase.CreateDatabase;
 var
-  tr_handle: TISC_TR_HANDLE;
   Statement: AnsiString;
 begin
   // Create database interprets the DBParams string list
@@ -2561,12 +2559,11 @@ begin
   CheckInactive; // Make sure the database ain't connected.
   FAttachmentID := 0;
   LoadLibrary;
-  tr_handle := nil;
   // The client reads the statement in the system code page: it has no utf8_filename
   Statement := 'CREATE DATABASE ' + EncodeParam('DBName', QuotedStr(FDBName), FIBCodePageSystem) + ' ' +
     EncodeParam('DBParams', DBParams.Text, FIBCodePageSystem);
-  Call(FClientLibrary.isc_dsql_execute_immediate(StatusVector, @FHandle,
-    @tr_handle, 0, PAnsiChar(Statement), Word(SQLDialect), nil), True);
+  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).ExecuteImmediate(
+    nil, Statement, Word(SQLDialect))), True);
   ClearMetadataCaches(Self);
   FConnectionSerial := NextConnectionSerial;
 
@@ -2604,7 +2601,7 @@ begin
   // metadata lookups leave it active; ending it after the drop fails, there is no database
   if FInternalTransaction.Active then
     FInternalTransaction.Commit;
-  Call(FClientLibrary.isc_drop_database(StatusVector, @FHandle), True);
+  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).DropDatabase), True);
   FHandle := nil;
   ClearMetadataCaches(Self);
   FCapabilities.Clear;
@@ -2853,7 +2850,7 @@ begin
     *)
 
     try
-      if (not HandleIsShared) and (Call(FClientLibrary.isc_detach_database(StatusVector, @FHandle),
+      if (not HandleIsShared) and (Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).Detach),
         not Force) > 0) and (not Force) then
         IBError(Self, Self)
       else
@@ -3161,8 +3158,8 @@ begin
       end;
     try
       // length 0: null terminated
-      isc_res := Call(FClientLibrary.isc_attach_database(SV, 0,
-        PAnsiChar(AttachName), @FHandle, FDPBLength, FDPB), False);
+      isc_res := Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).Attach(
+        AttachName, FDPB, FDPBLength)), False);
     finally
       if UseCryptKey then
         FCryptKeyCallback.Deactivate(FClientLibrary);
@@ -3496,18 +3493,11 @@ end;
   *  bypasses the error handler, so it's safe while handling an error.
 *)
 function TFIBDatabase.PingAttachment: ISC_STATUS;
-var
-  Status: TFIBStatusVector;
-  DBInfoCommand: AnsiChar;
-  local_buffer: array [0 .. 31] of AnsiChar;
 begin
-  Result := 0;
-  if not Connected then
-    Exit;
-  DBInfoCommand := AnsiChar(isc_info_base_level);
-  if FClientLibrary.isc_database_info(PISC_STATUS(@Status), @FHandle, 1,
-    @DBInfoCommand, SizeOf(local_buffer), local_buffer) > 0 then
-    Result := Status[1];
+  if Connected then
+    Result := FIBLegacyAttachment(FClientLibrary, @FHandle).Ping
+  else
+    Result := 0;
 end;
 
 function TFIBDatabase.TestConnected: Boolean;
@@ -3718,13 +3708,13 @@ end;
 procedure TFIBDatabase.EnableCancelOperations;
 begin
   CheckActive;
-  Call(FClientLibrary.fb_cancel_operation(StatusVector, @FHandle, fb_cancel_enable), True);
+  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_enable)), True);
 end;
 
 procedure TFIBDatabase.DisableCancelOperations;
 begin
   CheckActive;
-  Call(FClientLibrary.fb_cancel_operation(StatusVector, @FHandle, fb_cancel_disable), True);
+  Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_disable)), True);
 end;
 
 function TFIBDatabase.CanCancelOperationFB21: Boolean;
@@ -3772,8 +3762,8 @@ begin
   CheckActive;
   // Busy is for the whole client library: nothing to cancel when another database runs the call
   if Busy then
-    if (Call(FClientLibrary.fb_cancel_operation(StatusVector, @FHandle, fb_cancel_raise), False) > 0) and
-      (StatusVectorArray[1] <> isc_nothing_to_cancel) then
+    if (Call(FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).CancelOperation(fb_cancel_raise)),
+      False) > 0) and (FIBLegacyApi(FClientLibrary).Status.ErrorCode <> isc_nothing_to_cancel) then
       IBError(Self, Self);
 end;
 
@@ -3826,6 +3816,25 @@ begin
       Result := False;
 end;
 
+function TFIBDatabase.RequestInfo(Item: AnsiChar; Buffer: PAnsiChar; BufferSize: Integer): ISC_STATUS;
+var
+  Items: TBytes;
+begin
+  SetLength(Items, 1);
+  Items[0] := Byte(Item);
+  Result := FIBApiCode(FIBLegacyAttachment(FClientLibrary, @FHandle).GetInfo(Items, Buffer, BufferSize));
+end;
+
+function TFIBDatabase.VaxInteger(Buffer: PAnsiChar; Length: Word): Long;
+begin
+  Result := FIBLegacyApi(FClientLibrary).VaxInteger(Buffer, Length);
+end;
+
+function TFIBDatabase.PortableInteger(Buffer: PAnsiChar; Length: Word): Int64;
+begin
+  Result := FIBLegacyApi(FClientLibrary).PortableInteger(Buffer, Length);
+end;
+
 // Database Info procedures -- Advanced stuff (translated from isc_database_info)
 function TFIBDatabase.GetAllocation: Long;
 begin
@@ -3839,9 +3848,8 @@ var
 begin
   CheckActive;
   DBInfoCommand := AnsiChar(isc_info_base_level);
-  Call(ClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
-  Result := FClientLibrary.isc_vax_integer(@local_buffer[4], 1);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
+  Result := VaxInteger(@local_buffer[4], 1);
 end;
 
 function TFIBDatabase.GetDBFileName: string;
@@ -3853,8 +3861,7 @@ begin
     begin
       CheckActive;
       DBInfoCommand := AnsiChar(isc_info_db_id);
-      Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-        @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+      Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
       Result := DecodeServerText(@local_buffer[5], Int(local_buffer[4]));
       FDBFileName := Result
     end
@@ -3870,8 +3877,7 @@ var
 begin
   CheckActive;
   DBInfoCommand := AnsiChar(isc_info_db_id);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
   p := @local_buffer[5 + Int(local_buffer[4])]; // DBSiteName Length
   Result := DecodeServerText(p + 1, Int(p^));
 end;
@@ -3885,8 +3891,7 @@ begin
   if FConnectType = 0 then
     begin
       DBInfoCommand := AnsiChar(isc_info_db_id);
-      Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-        @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+      Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
       FConnectType := Byte(local_buffer[3]);
     end;
   Result := FConnectType = 4
@@ -3907,18 +3912,17 @@ begin
   FActiveTransactions.Clear;
 
   DBInfoCommand := AnsiChar(frb_info_active_transactions);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBHugeLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBHugeLocalBufferLength), True);
   i := 0;
 
   // one item per transaction, the length is 8 for a 64 bit number
   while (i + 3 <= High(local_buffer)) and (local_buffer[i] = AnsiChar(frb_info_active_transactions)) do
     begin
-      L := FClientLibrary.isc_vax_integer(@local_buffer[i + 1], 2);
+      L := VaxInteger(@local_buffer[i + 1], 2);
       Inc(i, 3);
       if i + L > Length(local_buffer) then
         Break;
-      Result.Add(IntToStr(FClientLibrary.isc_portable_integer(@local_buffer[i], L)));
+      Result.Add(IntToStr(PortableInteger(@local_buffer[i], L)));
       Inc(i, L);
     end;
 end;
@@ -3930,8 +3934,7 @@ var
 begin
   CheckActive;
   DBInfoCommand := AnsiChar(frb_info_firebird_version);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
   if DBInfoCommand = local_buffer[0] then
     Result := DecodeServerText(@local_buffer[5], Int(local_buffer[4]))
   else
@@ -3951,14 +3954,13 @@ var
 begin
   CheckActive;
   DBInfoCommand := AnsiChar(frb_info_creation_date);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
   // Other tag: not supported (FB < 2.0, InterBase)
-  if (local_buffer[0] = DBInfoCommand) and (FClientLibrary.isc_vax_integer(@local_buffer[1], 2)
+  if (local_buffer[0] = DBInfoCommand) and (VaxInteger(@local_buffer[1], 2)
     = SizeOf(TISC_TIMESTAMP)) then
     begin
-      ts.timestamp_date := FClientLibrary.isc_vax_integer(@local_buffer[3], 4);
-      ts.timestamp_time := ISC_TIME(FClientLibrary.isc_vax_integer(@local_buffer[7], 4));
+      ts.timestamp_date := VaxInteger(@local_buffer[3], 4);
+      ts.timestamp_time := ISC_TIME(VaxInteger(@local_buffer[7], 4));
       Result := FBTimeStampToDateTime(ts);
     end
   else
@@ -4043,9 +4045,8 @@ var
 begin
   CheckActive;
   DBInfoCommand := AnsiChar(isc_info_implementation);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
-  Result := FClientLibrary.isc_vax_integer(@local_buffer[3], 1);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
+  Result := VaxInteger(@local_buffer[3], 1);
 end;
 
 function TFIBDatabase.GetOldestTransaction: Long;
@@ -4075,9 +4076,8 @@ var
   DBInfoCommand: AnsiChar;
 begin
   DBInfoCommand := AnsiChar(isc_info_implementation);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
-  Result := FClientLibrary.isc_vax_integer(@local_buffer[4], 1);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
+  Result := VaxInteger(@local_buffer[4], 1);
 end;
 
 function TFIBDatabase.GetNoReserve: Long;
@@ -4120,8 +4120,7 @@ var
 begin
   DBInfoCommand := AnsiChar(isc_info_version);
 
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBBigLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBBigLocalBufferLength), True);
   Result := DecodeServerText(@local_buffer[5], Int(local_buffer[4]));
 end;
 
@@ -4160,8 +4159,7 @@ begin
     FUserNames := TStringList.Create;
   Result := FUserNames;
   DBInfoCommand := AnsiChar(isc_info_user_names);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @DBInfoCommand, FIBHugeLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(DBInfoCommand, local_buffer, FIBHugeLocalBufferLength), True);
   FUserNames.Clear;
   i := 0;
   while local_buffer[i] = AnsiChar(isc_info_user_names) do
@@ -4210,8 +4208,7 @@ begin
     FOperation := TStringList.Create;
   Result := FOperation;
   _DBInfoCommand := AnsiChar(DBInfoCommand);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @_DBInfoCommand, FIBHugeLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(_DBInfoCommand, local_buffer, FIBHugeLocalBufferLength), True);
   FOperation.Clear;
   // 1. 1 byte specifying the item type requested (e.g., isc_info_insert_count).
   // 2. 2 bytes telling how many bytes compose the subsequent value pairs.
@@ -4223,12 +4220,11 @@ begin
   // isc_info_truncated instead of the item: no counts
   if local_buffer[0] <> _DBInfoCommand then
     Exit;
-  qtd_tables := FClientLibrary.isc_vax_integer(@local_buffer[1], 2) div 6;
+  qtd_tables := VaxInteger(@local_buffer[1], 2) div 6;
   for i := 0 to qtd_tables - 1 do
     begin
-      id_table := FClientLibrary.isc_vax_integer(@local_buffer[3 + (i * 6)], 2);
-      qtd_operations := FClientLibrary.isc_vax_integer
-        (@local_buffer[5 + (i * 6)], 4);
+      id_table := VaxInteger(@local_buffer[3 + (i * 6)], 2);
+      qtd_operations := VaxInteger(@local_buffer[5 + (i * 6)], 4);
       FOperation.Add(IntToStr(id_table) + '=' + IntToStr(qtd_operations));
     end;
 end;
@@ -4244,8 +4240,7 @@ begin
   for j := isc_info_insert_count to isc_info_delete_count do
     begin
       _DBInfoCommand := AnsiChar(j);
-      Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-        @_DBInfoCommand, FIBHugeLocalBufferLength, local_buffer), True);
+      Call(RequestInfo(_DBInfoCommand, local_buffer, FIBHugeLocalBufferLength), True);
       // 1. 1 byte specifying the item type requested (e.g., isc_info_insert_count).
       // 2. 2 bytes telling how many bytes compose the subsequent value pairs.
       // 3. A pair of values for each table in the database on wich the requested
@@ -4255,10 +4250,10 @@ begin
       // 2. 4 bytes listing the number of operations (e.g., inserts) done on that table.
       if local_buffer[0] <> _DBInfoCommand then
         Continue;
-      qtd_tables := FClientLibrary.isc_vax_integer(@local_buffer[1], 2) div 6;
+      qtd_tables := VaxInteger(@local_buffer[1], 2) div 6;
       for i := 0 to qtd_tables - 1 do
         begin
-          Inc(Result, FClientLibrary.isc_vax_integer(@local_buffer [5 + (i * 6)], 4));
+          Inc(Result, VaxInteger(@local_buffer [5 + (i * 6)], 4));
         end;
     end;
 end;
@@ -4439,11 +4434,10 @@ var
   _DBInfoCommand: AnsiChar;
 begin
   _DBInfoCommand := AnsiChar(DBInfoCommand);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @_DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(_DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
   Success := local_buffer[0] = _DBInfoCommand;
-  Length := Short(FClientLibrary.isc_vax_integer(@local_buffer[1], 2));
-  Result := FClientLibrary.isc_vax_integer(@local_buffer[3], Length);
+  Length := Short(VaxInteger(@local_buffer[1], 2));
+  Result := VaxInteger(@local_buffer[3], Length);
 
 end;
 
@@ -4460,8 +4454,7 @@ var
   _DBInfoCommand: AnsiChar;
 begin
   _DBInfoCommand := AnsiChar(DBInfoCommand);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @_DBInfoCommand, FIBBigLocalBufferLength, local_buffer), True);
+  Call(RequestInfo(_DBInfoCommand, local_buffer, FIBBigLocalBufferLength), True);
   Result := DecodeServerText(@local_buffer[4], Int(local_buffer[3]));
 end;
 
@@ -4472,10 +4465,9 @@ var
   _DBInfoCommand: AnsiChar;
 begin
   _DBInfoCommand := AnsiChar(DBInfoCommand);
-  Call(FClientLibrary.isc_database_info(StatusVector, @FHandle, 1,
-    @_DBInfoCommand, FIBLocalBufferLength, local_buffer), True);
-  Length := Short(FClientLibrary.isc_vax_integer(@local_buffer[1], 2));
-  Result := FClientLibrary.isc_portable_integer(@local_buffer[3], Length);
+  Call(RequestInfo(_DBInfoCommand, local_buffer, FIBLocalBufferLength), True);
+  Length := Short(VaxInteger(@local_buffer[1], 2));
+  Result := PortableInteger(@local_buffer[3], Length);
 end;
 
 function TFIBDatabase.GetAttachmentID: Int64;

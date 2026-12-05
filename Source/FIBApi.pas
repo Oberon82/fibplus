@@ -9,8 +9,8 @@
 // One implementation will use the ISC API (IFIBClientLibrary), a later one the object
 // oriented API of Firebird 3.
 //
-// So far errors, warnings, BLOBs, array slices and transactions go through it (FIBApiLegacy).
-// Attachments have only what those need, statements are not here yet.
+// So far everything but statements goes through it (FIBApiLegacy). Services and events stay
+// with IFIBClientLibrary.
 //
 // Rules for all of it:
 //   - No method raises for an error of the server or the client library. It returns False
@@ -124,9 +124,23 @@ type
     function Cancel: Boolean;
   end;
 
-  // For now only what transactions, BLOBs and arrays need
+  // A connection to a database, without its statements for now
   IFIBApiAttachment = interface
     ['{C6E1B7A8-0429-4F6D-9A5E-13D8C4F27B90}']
+    // DatabaseName and DPB in the encoding the DPB declares
+    function Attach(const DatabaseName: FIBByteString; DPB: Pointer; DPBLength: Integer): Boolean;
+    // A failed detach or drop leaves the attachment as it is
+    function Detach: Boolean;
+    function DropDatabase: Boolean;
+    // Releases an attachment which is given up (lost connection, failed connect), without
+    // touching the status: the error being handled stays
+    procedure Abandon;
+    // 0 when the server answers, else the error code; the status is not touched
+    function Ping: ISC_STATUS;
+    // Items and Buffer are those of isc_database_info, the same for both APIs
+    function GetInfo(const Items: TBytes; Buffer: Pointer; BufferSize: Integer): Boolean;
+    // Option is one of the fb_cancel_ constants
+    function CancelOperation(Option: Word): Boolean;
     // An empty BPB opens the value as stored
     function OpenBlob(const Transaction: IFIBApiTransaction; const BlobID: TISC_QUAD;
       const BPB: TBytes; out Blob: IFIBApiBlob): Boolean;
@@ -141,7 +155,8 @@ type
     // A zero ArrayID makes a new array and receives its identifier
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
-    // Runs a statement which has no parameters and returns nothing
+    // Runs a statement which has no parameters and returns nothing. Transaction is nil for
+    // what runs without one (SET ...) and for CREATE DATABASE, which attaches
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
       Dialect: Word): Boolean;
   end;
@@ -152,6 +167,8 @@ type
     function Status: IFIBApiStatus;
     // A number of an information buffer, least significant byte first (isc_vax_integer)
     function VaxInteger(Buffer: Pointer; Length: Word): Long;
+    // The same for a number of up to 8 bytes (isc_portable_integer)
+    function PortableInteger(Buffer: Pointer; Length: Word): Int64;
   end;
 
 // The result of a method of these interfaces as the error code which the Call methods of
