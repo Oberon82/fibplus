@@ -43,7 +43,8 @@ uses
   Test.ScenarioThreads in 'Test.ScenarioThreads.pas',
   Test.ScenarioLatvian in 'Test.ScenarioLatvian.pas',
   Test.ScenarioTriggers in 'Test.ScenarioTriggers.pas',
-  Test.ScenarioLifecycle in 'Test.ScenarioLifecycle.pas';
+  Test.ScenarioLifecycle in 'Test.ScenarioLifecycle.pas',
+  Test.ApiOO in 'Test.ApiOO.pas';
 
 procedure RunConsole;
 var

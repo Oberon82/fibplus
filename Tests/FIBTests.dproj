@@ -75,6 +75,7 @@
         <DCCReference Include="Test.ScenarioLatvian.pas"/>
         <DCCReference Include="Test.ScenarioTriggers.pas"/>
         <DCCReference Include="Test.ScenarioLifecycle.pas"/>
+        <DCCReference Include="Test.ApiOO.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
