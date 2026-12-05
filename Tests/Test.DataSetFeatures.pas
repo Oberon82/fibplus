@@ -74,6 +74,10 @@ type
     procedure CachedUpdatesCancel;
     [Test]
     procedure CachedUpdatesRevertRecord;
+    [Test]
+    procedure ApplyUpdatesResetsThePendingCount;
+    [Test]
+    procedure RevertAfterApplyLeavesNothingPending;
 
     [Test]
     procedure ProtectedEditReportsLock;
@@ -456,6 +460,34 @@ begin
   Assert.AreEqual('changed', ServerValue('SELECT NAME FROM ITEMS WHERE ID = 1'));
   Assert.AreEqual('0', ServerValue('SELECT COUNT(*) FROM ITEMS WHERE ID = 2'));
   Assert.AreEqual('six', ServerValue('SELECT NAME FROM ITEMS WHERE ID = 6'));
+end;
+
+procedure TDataSetFeatureTests.ApplyUpdatesResetsThePendingCount;
+begin
+  FDataSet.CachedUpdates := True;
+  FDataSet.Open;
+  FDataSet.Edit;
+  FDataSet.FieldByName('NAME').AsString := 'changed';
+  FDataSet.Post;
+  FDataSet.ApplyUpdates;
+  Assert.IsFalse(FDataSet.UpdatesPending);
+  Assert.AreEqual(0, Integer(FDataSet.CountUpdatesPending));
+end;
+
+// nothing is left to send when the only change after an apply is reverted
+procedure TDataSetFeatureTests.RevertAfterApplyLeavesNothingPending;
+begin
+  FDataSet.CachedUpdates := True;
+  FDataSet.Open;
+  FDataSet.Edit;
+  FDataSet.FieldByName('NAME').AsString := 'changed';
+  FDataSet.Post;
+  FDataSet.ApplyUpdates;
+  FDataSet.Edit;
+  FDataSet.FieldByName('NAME').AsString := 'again';
+  FDataSet.Post;
+  FDataSet.RevertRecord;
+  Assert.IsFalse(FDataSet.UpdatesPending);
 end;
 
 procedure TDataSetFeatureTests.CachedUpdatesCancel;

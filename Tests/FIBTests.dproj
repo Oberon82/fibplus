@@ -73,6 +73,7 @@
         <DCCReference Include="Test.ScenarioLarge.pas"/>
         <DCCReference Include="Test.ScenarioThreads.pas"/>
         <DCCReference Include="Test.ScenarioLatvian.pas"/>
+        <DCCReference Include="Test.ScenarioTriggers.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

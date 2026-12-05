@@ -139,6 +139,8 @@ The status vector will be wrapped too: errors and warnings must keep reaching th
   error handler, metadata caches, SQL parsing, BLOBs, cancel (`Test.ScenarioThreads.pas`)
 - [x] Latvian letters with `UTF8` and `WIN1257` columns and connection: data, SQL text, names,
   error messages, search, filter and sort on the client, batch files (`Test.ScenarioLatvian.pas`)
+- [x] triggers and procedures: server values by RETURNING and refresh, refused insert, update and
+  delete, cached updates, cascades, views, selectable procedures (`Test.ScenarioTriggers.pas`)
 
 ## Elsewhere, also on the client library (later)
 `TFIBEventAlerter`, `TFIBServices`, `TFIBScripter`.
