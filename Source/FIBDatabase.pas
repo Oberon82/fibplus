@@ -729,7 +729,9 @@ type
     // New functions are the only places which choose the implementation
     property Api: IFIBApi read FApi;
     property ApiAttachment: IFIBApiAttachment read FApiAttachment;
-    // Over a handle which the caller keeps
+    // Over a handle which the caller keeps. With the OO API the address of the Handle of
+    // the database or of one of its transactions stands for that object, as code written
+    // for the ISC API passes it
     function NewApiAttachment(HandlePtr: PISC_DB_HANDLE): IFIBApiAttachment;
     function NewApiTransaction(HandlePtr: PISC_TR_HANDLE): IFIBApiTransaction;
     function NewApiStatement(HandlePtr: PISC_STMT_HANDLE): IFIBApiStatement;
@@ -3379,15 +3381,33 @@ end;
 function TFIBDatabase.NewApiAttachment(HandlePtr: PISC_DB_HANDLE): IFIBApiAttachment;
 begin
   if FClientAPI = apiOO then
-    Result := FIBOOAttachment(FClientLibrary, PPointer(HandlePtr))
+    begin
+      if HandlePtr = PISC_DB_HANDLE(@FHandle) then
+        HandlePtr := ApiSlot;
+      Result := FIBOOAttachment(FClientLibrary, PPointer(HandlePtr));
+    end
   else
     Result := FIBLegacyAttachment(FClientLibrary, HandlePtr);
 end;
 
 function TFIBDatabase.NewApiTransaction(HandlePtr: PISC_TR_HANDLE): IFIBApiTransaction;
+var
+  i: Integer;
+  TR: TFIBTransaction;
 begin
   if FClientAPI = apiOO then
-    Result := FIBOOTransaction(FClientLibrary, PPointer(HandlePtr))
+    begin
+      for i := 0 to TransactionCount - 1 do
+        begin
+          TR := Transactions[i];
+          if (TR <> nil) and (HandlePtr = PISC_TR_HANDLE(@TR.FHandle)) then
+            begin
+              HandlePtr := PISC_TR_HANDLE(@TR.FOOHandle);
+              Break;
+            end;
+        end;
+      Result := FIBOOTransaction(FClientLibrary, PPointer(HandlePtr));
+    end
   else
     Result := FIBLegacyTransaction(FClientLibrary, HandlePtr);
 end;
