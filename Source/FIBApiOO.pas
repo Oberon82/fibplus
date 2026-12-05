@@ -108,7 +108,7 @@ type
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Params: PXSQLDA = nil): Boolean;
+      Dialect: Word; Params: TFIBVarList = nil): Boolean;
   end;
 
   TFIBOOTransaction = class(TInterfacedObject, IFIBApiTransaction, IFIBOOTransaction)
@@ -153,7 +153,7 @@ type
     function Cancel: Boolean;
   end;
 
-  // The message of an XSQLDA: the metadata which describes it as the XSQLDA does, and a
+  // The message of a list of variables: the metadata which describes it as they are, and a
   // buffer laid out by that
   TFIBOOMessage = class
   private
@@ -161,12 +161,12 @@ type
     FData: TBytes;
     FOffsets, FNullOffsets: array of Cardinal;
   public
-    constructor Create(const Master: IMaster; const Status: IStatus; SQLDA: PXSQLDA);
+    constructor Create(const Master: IMaster; const Status: IStatus; SQLDA: TFIBVarList);
     destructor Destroy; override;
     // the values of parameters into the buffer
-    procedure Load(SQLDA: PXSQLDA);
+    procedure Load(SQLDA: TFIBVarList);
     // the row of the buffer into its variables
-    procedure Store(SQLDA: PXSQLDA);
+    procedure Store(SQLDA: TFIBVarList);
     function Buffer: Pointer;
     property Metadata: IMessageMetadata read FMetadata;
   end;
@@ -186,21 +186,21 @@ type
     function ReadyIn(const Transaction: IFIBApiTransaction; out Current: ITransaction): Boolean;
     procedure ForgetCursor;
     // The columns or the parameters of the prepared statement into SQLDA
-    procedure Describe(const Status: IStatus; Input: Boolean; SQLDA: PXSQLDA);
-    function DescribeCall(Input: Boolean; SQLDA: PXSQLDA): Boolean;
+    procedure Describe(const Status: IStatus; Input: Boolean; SQLDA: TFIBVarList);
+    function DescribeCall(Input: Boolean; SQLDA: TFIBVarList): Boolean;
   public
     constructor Create(const ClientLibrary: IFIBClientLibrary; Slot: PPointer);
     destructor Destroy; override;
     function Allocate(const Attachment: IFIBApiAttachment): Boolean;
     function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Output: PXSQLDA): Boolean;
-    function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
-    function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+      Dialect: Word; Output: TFIBVarList): Boolean;
+    function DescribeInput(Dialect: Word; Params: TFIBVarList): Boolean;
+    function DescribeOutput(Dialect: Word; Output: TFIBVarList): Boolean;
     function Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-      Params, Output: PXSQLDA): Boolean;
+      Params, Output: TFIBVarList): Boolean;
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
-      Params, Output: PXSQLDA): Boolean;
-    function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+      Params, Output: TFIBVarList): Boolean;
+    function Fetch(Dialect: Word; Output: TFIBVarList): TFIBApiFetch;
     function CloseCursor: Boolean;
     function Drop: Boolean;
     function SetCursorName(const Name: FIBByteString): Boolean;
@@ -402,12 +402,6 @@ end;
 
 // Messages
 
-function VariableOf(SQLDA: PXSQLDA; Index: Integer): PFIBVarData;
-begin
-  Result := @SQLDA^.sqlvar[0];
-  Inc(PByte(Result), Index * SizeOf(TXSQLVAR));
-end;
-
 // the bytes a value takes, of a VARCHAR only those it uses
 function DataLength(Item: PFIBVarData; Data: Pointer): Integer;
 begin
@@ -420,11 +414,11 @@ begin
   end;
 end;
 
-// nil for an XSQLDA without variables
+// nil without variables
 function NewMessage(const Master: IMaster; const Status: IStatus;
-  SQLDA: PXSQLDA): TFIBOOMessage;
+  SQLDA: TFIBVarList): TFIBOOMessage;
 begin
-  if (SQLDA = nil) or (SQLDA^.sqld <= 0) then
+  if (SQLDA = nil) or (SQLDA.Count <= 0) then
     Result := nil
   else
     Result := TFIBOOMessage.Create(Master, Status, SQLDA);
@@ -446,22 +440,22 @@ begin
     Result := Message.Buffer;
 end;
 
-// The XSQLDA is read as the client reads it for isc_dsql_execute: the character set of a
-// text is its subtype, that of a text BLOB its scale
+// The variables are read as the client reads an XSQLDA for isc_dsql_execute: the character
+// set of a text is its subtype, that of a text BLOB its scale
 constructor TFIBOOMessage.Create(const Master: IMaster; const Status: IStatus;
-  SQLDA: PXSQLDA);
+  SQLDA: TFIBVarList);
 var
   Builder: IMetadataBuilder;
   Item: PFIBVarData;
   I, Count, Kind: Integer;
 begin
   inherited Create;
-  Count := SQLDA^.sqld;
+  Count := SQLDA.Count;
   Builder := Master.getMetadataBuilder(Status, Cardinal(Count));
   try
     for I := 0 to Count - 1 do
     begin
-      Item := VariableOf(SQLDA, I);
+      Item := SQLDA[I];
       Kind := Item^.sqltype and not 1;
       // the lowest bit says nullable, as in the XSQLDA
       Builder.setType(Status, Cardinal(I), Cardinal(Item^.sqltype));
@@ -507,7 +501,7 @@ begin
   Result := Pointer(FData);
 end;
 
-procedure TFIBOOMessage.Load(SQLDA: PXSQLDA);
+procedure TFIBOOMessage.Load(SQLDA: TFIBVarList);
 var
   Item: PFIBVarData;
   I: Integer;
@@ -515,7 +509,7 @@ var
 begin
   for I := 0 to Integer(High(FOffsets)) do
   begin
-    Item := VariableOf(SQLDA, I);
+    Item := SQLDA[I];
     IsNull := (Item^.sqltype and 1 = 1) and (Item^.sqlind <> nil) and (Item^.sqlind^ < 0);
     if IsNull then
       PSmallInt(@FData[FNullOffsets[I]])^ := -1
@@ -528,7 +522,7 @@ begin
   end;
 end;
 
-procedure TFIBOOMessage.Store(SQLDA: PXSQLDA);
+procedure TFIBOOMessage.Store(SQLDA: TFIBVarList);
 var
   Item: PFIBVarData;
   I: Integer;
@@ -536,9 +530,9 @@ var
 begin
   for I := 0 to Integer(High(FOffsets)) do
   begin
-    if I >= SQLDA^.sqld then
+    if I >= SQLDA.Count then
       Break;
-    Item := VariableOf(SQLDA, I);
+    Item := SQLDA[I];
     Flag := PSmallInt(@FData[FNullOffsets[I]])^;
     if (Item^.sqltype and 1 = 1) and (Item^.sqlind <> nil) then
       Item^.sqlind^ := Flag;
@@ -547,37 +541,22 @@ begin
   end;
 end;
 
-// What the client does for isc_dsql_describe: sqld says how many there are, as many of them
+// What the client does for isc_dsql_describe: Count says how many there are, as many of them
 // are filled as there is room for
 procedure DescribeInto(const Metadata: IMessageMetadata; const Status: IStatus;
-  SQLDA: PXSQLDA);
-
-  procedure SetName(Source: PAnsiChar; var Target: array of AnsiChar; var Count: Short);
-  var
-    L: Integer;
-  begin
-    L := 0;
-    if Source <> nil then
-      while (L < High(Target)) and (Source[L] <> #0) do
-      begin
-        Target[L] := Source[L];
-        Inc(L);
-      end;
-    Target[L] := #0;
-    Count := Short(L);
-  end;
+  SQLDA: TFIBVarList);
 
 var
   Item: PFIBVarData;
   I, Count, Kind: Integer;
 begin
   Count := Integer(Metadata.getCount(Status));
-  SQLDA^.sqld := Short(Count);
-  if Count > SQLDA^.sqln then
-    Count := SQLDA^.sqln;
+  SQLDA.Count := Count;
+  if Count > SQLDA.Room then
+    Count := SQLDA.Room;
   for I := 0 to Count - 1 do
   begin
-    Item := VariableOf(SQLDA, I);
+    Item := SQLDA[I];
     Kind := Integer(Metadata.getType(Status, Cardinal(I))) and not 1;
     Item^.sqltype := Short(Kind or Ord(Metadata.isNullable(Status, Cardinal(I))));
     Item^.sqllen := Short(Word(Metadata.getLength(Status, Cardinal(I))));
@@ -598,10 +577,10 @@ begin
         Item^.sqlscale := Short(Metadata.getScale(Status, Cardinal(I)));
       end;
     end;
-    SetName(Metadata.getField(Status, Cardinal(I)), Item^.sqlname, Item^.sqlname_length);
-    SetName(Metadata.getRelation(Status, Cardinal(I)), Item^.relname, Item^.relname_length);
-    SetName(Metadata.getOwner(Status, Cardinal(I)), Item^.ownname, Item^.ownname_length);
-    SetName(Metadata.getAlias(Status, Cardinal(I)), Item^.aliasname, Item^.aliasname_length);
+    Item^.sqlname := AnsiString(Metadata.getField(Status, Cardinal(I)));
+    Item^.relname := AnsiString(Metadata.getRelation(Status, Cardinal(I)));
+    Item^.ownname := AnsiString(Metadata.getOwner(Status, Cardinal(I)));
+    Item^.aliasname := AnsiString(Metadata.getAlias(Status, Cardinal(I)));
   end;
 end;
 
@@ -935,7 +914,7 @@ begin
 end;
 
 function TFIBOOAttachment.ExecuteImmediate(const Transaction: IFIBApiTransaction;
-  const SQL: FIBByteString; Dialect: Word; Params: PXSQLDA): Boolean;
+  const SQL: FIBByteString; Dialect: Word; Params: TFIBVarList): Boolean;
 var
   Call: TFIBOOStatus;
   Holder: IFIBOOTransaction;
@@ -1380,7 +1359,7 @@ begin
   Result := True;
 end;
 
-procedure TFIBOOStatement.Describe(const Status: IStatus; Input: Boolean; SQLDA: PXSQLDA);
+procedure TFIBOOStatement.Describe(const Status: IStatus; Input: Boolean; SQLDA: TFIBVarList);
 var
   Metadata: IMessageMetadata;
 begin
@@ -1396,7 +1375,7 @@ begin
 end;
 
 function TFIBOOStatement.Prepare(const Transaction: IFIBApiTransaction;
-  const SQL: FIBByteString; Dialect: Word; Output: PXSQLDA): Boolean;
+  const SQL: FIBByteString; Dialect: Word; Output: TFIBVarList): Boolean;
 var
   Call: TFIBOOStatus;
   Current: ITransaction;
@@ -1426,7 +1405,7 @@ begin
   end;
 end;
 
-function TFIBOOStatement.DescribeCall(Input: Boolean; SQLDA: PXSQLDA): Boolean;
+function TFIBOOStatement.DescribeCall(Input: Boolean; SQLDA: TFIBVarList): Boolean;
 var
   Call: TFIBOOStatus;
 begin
@@ -1447,18 +1426,18 @@ begin
   end;
 end;
 
-function TFIBOOStatement.DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
+function TFIBOOStatement.DescribeInput(Dialect: Word; Params: TFIBVarList): Boolean;
 begin
   Result := DescribeCall(True, Params);
 end;
 
-function TFIBOOStatement.DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+function TFIBOOStatement.DescribeOutput(Dialect: Word; Output: TFIBVarList): Boolean;
 begin
   Result := DescribeCall(False, Output);
 end;
 
 function TFIBOOStatement.Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-  Params, Output: PXSQLDA): Boolean;
+  Params, Output: TFIBVarList): Boolean;
 var
   Call: TFIBOOStatus;
   Current, Next: ITransaction;
@@ -1504,7 +1483,7 @@ begin
 end;
 
 function TFIBOOStatement.ExecuteSingleton(const Transaction: IFIBApiTransaction;
-  Dialect: Word; Params, Output: PXSQLDA): Boolean;
+  Dialect: Word; Params, Output: TFIBVarList): Boolean;
 var
   Call: TFIBOOStatus;
   Current, Next: ITransaction;
@@ -1538,7 +1517,7 @@ begin
   end;
 end;
 
-function TFIBOOStatement.Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+function TFIBOOStatement.Fetch(Dialect: Word; Output: TFIBVarList): TFIBApiFetch;
 var
   Call: TFIBOOStatus;
   Outcome: Integer;

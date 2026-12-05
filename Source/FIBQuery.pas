@@ -322,13 +322,12 @@ type
     FNames: TStringList;
     FQuery: TFIBQuery;
     FSize: Integer;
-    FXSQLDA: PXSQLDA;
+    FVars: TFIBVarList; // the records of FXSQLVARs, nil until there are any
     FXSQLVARs: PFIBXSQLVARArray; // array of FIBXQLVARs
     FIsParams: Boolean;
     function GetModified: Boolean;
     function GetNames: string;
     function GetRecordSize: Integer;
-    function GetXSQLDA: PXSQLDA;
     function GetXSQLVAR(Idx: Integer): TFIBXSQLVAR;
     function GetXSQLVARByName(const Idx: string): TFIBXSQLVAR;
     procedure Initialize;
@@ -343,7 +342,6 @@ type
     function ParamByName(const aParamName: string): TFIBXSQLVAR;
     procedure AssignValues(SourceSQLDA: TFIBXSQLDA);
     property Query: TFIBQuery read FQuery;
-    property AsXSQLDA: PXSQLDA read GetXSQLDA;
     property ByName[const Idx: string]: TFIBXSQLVAR read GetXSQLVARByName;
     property Count: Integer read FCount write SetCount;
     property Modified: Boolean read GetModified;
@@ -784,22 +782,10 @@ begin
   Result := (ClientLibrary.Version.Product = fpFirebird) and (ClientLibrary.Version.Major >= 4);
 end;
 
-function XSQLVARName(const Name: array of AnsiChar; NameLength: Short): AnsiString;
-var
-  L: Integer;
+// A name as long as an XSQLVAR holds may have been cut by the client
+function XSQLVARNameCut(const Name: AnsiString): Boolean;
 begin
-  L := NameLength;
-  if L > Length(Name) then
-    L := Integer(Length(Name)) // the name buffer of an XSQLVAR
-  else if L < 0 then
-    L := 0;
-  SetString(Result, PAnsiChar(@Name[0]), L);
-end;
-
-// A name filling the XSQLVAR array may have been cut by the client
-function XSQLVARNameCut(NameLength: Short): Boolean;
-begin
-  Result := NameLength >= LENGTH_METANAMES - 1;
+  Result := Length(Name) >= LENGTH_METANAMES - 1;
 end;
 
 // TFIBXSQLVAR
@@ -2420,7 +2406,7 @@ var
   var
     RawName: AnsiString;
   begin
-    RawName := XSQLVARName(FXSQLVAR^.SqlName, FXSQLVAR^.sqlname_length);
+    RawName := FXSQLVAR^.SqlName;
     Result := (RawName = 'DB_KEY') or (RawName = 'RDB$DB_KEY');
   end;
 
@@ -3025,18 +3011,17 @@ begin
   FNames.Free;
   FEqualNames.Free;
   FCachedNames.Free;
-  if FXSQLDA <> nil then
+  if FVars <> nil then
   begin
     for i := 0 to FSize - 1 do
-      with FXSQLDA^.SqlVar[i] do
+      with FVars[i]^ do
       begin
         FIBAlloc(sqldata, 0, 0);
         FIBAlloc(sqlind, 0, 0);
         FXSQLVARs^[i].Free;
       end;
-    FIBAlloc(FXSQLDA, 0, 0);
     FIBAlloc(FXSQLVARs, 0, 0);
-    FXSQLDA := nil;
+    FreeAndNil(FVars);
   end;
   inherited;
 end;
@@ -3269,12 +3254,7 @@ end;
 
 function TFIBXSQLDA.GetRecordSize: Integer;
 begin
-  Result := SizeOf(TFIBXSQLDA) + XSQLDA_LENGTH(FSize);
-end;
-
-function TFIBXSQLDA.GetXSQLDA: PXSQLDA;
-begin
-  Result := FXSQLDA;
+  Result := SizeOf(TFIBXSQLDA) + FSize * SizeOf(TFIBVarData);
 end;
 
 function TFIBXSQLDA.GetXSQLVAR(Idx: Integer): TFIBXSQLVAR;
@@ -3341,7 +3321,7 @@ var
   NamesCut: Boolean;
   st, st1: string;
 begin
-  if FXSQLDA = nil then
+  if FVars = nil then
     Exit;
   NamesWereEmpty := (FNames.Count = 0);
   NamesCut := False;
@@ -3357,12 +3337,12 @@ begin
       FXSQLVARs^[i].FInitialized := True;
       if not FIsParams then
       begin
-        FXSQLVARs^[i].FSqlName := FQuery.DecodeName(XSQLVARName(SqlName, sqlname_length));
-        FXSQLVARs^[i].FRelationName := FQuery.DecodeName(XSQLVARName(RelName, relname_length));
-        FXSQLVARs^[i].FOwnerName := FQuery.DecodeName(XSQLVARName(ownname, ownname_length));
-        FXSQLVARs^[i].FAliasName := FQuery.DecodeName(XSQLVARName(AliasName, aliasname_length));
-        NamesCut := NamesCut or XSQLVARNameCut(sqlname_length) or
-          XSQLVARNameCut(relname_length) or XSQLVARNameCut(ownname_length) or XSQLVARNameCut(aliasname_length);
+        FXSQLVARs^[i].FSqlName := FQuery.DecodeName(SqlName);
+        FXSQLVARs^[i].FRelationName := FQuery.DecodeName(RelName);
+        FXSQLVARs^[i].FOwnerName := FQuery.DecodeName(ownname);
+        FXSQLVARs^[i].FAliasName := FQuery.DecodeName(AliasName);
+        NamesCut := NamesCut or XSQLVARNameCut(SqlName) or
+          XSQLVARNameCut(RelName) or XSQLVARNameCut(ownname) or XSQLVARNameCut(AliasName);
       end
       else
       begin
@@ -3431,7 +3411,7 @@ begin
     begin
       if FIsParams then
         with FXSQLVARs^[i].Data^ do
-          st := FQuery.DecodeName(XSQLVARName(AliasName, aliasname_length))
+          st := FQuery.DecodeName(AliasName)
       else
         st := FXSQLVARs^[i].FAliasName;
       if st = '' then
@@ -3458,22 +3438,18 @@ end;
 
 procedure TFIBXSQLDA.SetCount(Value: Integer);
 var
-  i, OldSize: Integer;
+  i: Integer;
 begin
   FNames.Clear;
   FEqualNames.Clear;
   FCachedNames.Clear;
   FCount := Value;
-  if FSize > 0 then
-    OldSize := XSQLDA_LENGTH(FSize)
-  else
-    OldSize := 0;
-
   if FCount > FSize then
   begin
-    FIBAlloc(FXSQLDA, OldSize, XSQLDA_LENGTH(FCount));
+    if FVars = nil then
+      FVars := TFIBVarList.Create;
+    FVars.Grow(FCount);
     FIBAlloc(FXSQLVARs, FSize * SizeOf(TFIBXSQLVAR), FCount * SizeOf(TFIBXSQLVAR));
-    FXSQLDA^.Version := SQLDA_VERSION_CURRENT;
     for i := 0 to FCount - 1 do
     begin
       if i >= FSize then
@@ -3481,15 +3457,14 @@ begin
         FXSQLVARs^[i] := TFIBXSQLVAR.Create(Self);
         FXSQLVARs^[i].FQuery := FQuery;
       end;
-      FXSQLVARs^[i].FXSQLVAR := @FXSQLDA^.SqlVar[i];
+      FXSQLVARs^[i].FXSQLVAR := FVars[i];
     end;
     FSize := FCount;
   end;
   if (FSize > 0) then
   begin
-    // the XSQLDA counts are short
-    FXSQLDA^.sqln := Short(Value);
-    FXSQLDA^.sqld := Short(Value);
+    FVars.Room := Value;
+    FVars.Count := Value;
   end;
 end;
 
@@ -4295,7 +4270,7 @@ end;
 
 procedure TFIBQuery.ExecuteImmediate;
 var
-  xSQLDA: PXSQLDA;
+  xSQLDA: TFIBVarList;
   pc: Integer;
 begin
   BuildDeferredSQL;
@@ -4316,11 +4291,11 @@ begin
   if (FDiffParams and FDoParamCheck and (pc > 0)) then
   begin
     FSQLParams.AssignValues(FUserSQLParams);
-    xSQLDA := FSQLParams.FXSQLDA;
+    xSQLDA := FSQLParams.FVars;
   end
   else
   begin
-    xSQLDA := FUserSQLParams.FXSQLDA;
+    xSQLDA := FUserSQLParams.FVars;
     if FUserSQLParams.FHasDeferredSettings then
       FUserSQLParams.AdjustDeferredSettings;
   end;
@@ -4362,7 +4337,7 @@ procedure TFIBQuery.InternalExecQuery;
 var
   fetch_res: ISC_STATUS;
   pc: Integer;
-  xSQLDA: PXSQLDA;
+  xSQLDA: TFIBVarList;
   ParamList: TFIBXSQLDA;
 
   procedure DoLog(E: Exception = nil);
@@ -4430,12 +4405,12 @@ begin
     if (FDiffParams and FDoParamCheck and (pc > 0)) then
     begin
       FSQLParams.AssignValues(FUserSQLParams);
-      xSQLDA := FSQLParams.FXSQLDA;
+      xSQLDA := FSQLParams.FVars;
       ParamList := FSQLParams
     end
     else
     begin
-      xSQLDA := FUserSQLParams.FXSQLDA;
+      xSQLDA := FUserSQLParams.FVars;
       ParamList := FUserSQLParams;
       if FUserSQLParams.FHasDeferredSettings then
         FUserSQLParams.AdjustDeferredSettings;
@@ -4449,7 +4424,7 @@ begin
           begin
             StartStatisticExec(FProcessedSQL);
             Call(FIBApiCode(ApiStatement.Execute(FBase.ApiTransaction,
-              Word(Database.SQLDialect), xSQLDA, FSQLRecord.FXSQLDA)), True);
+              Word(Database.SQLDialect), xSQLDA, FSQLRecord.FVars)), True);
             EndStatisticExec(FProcessedSQL);
             FOpen := True;
             FBOF := True;
@@ -4464,7 +4439,7 @@ begin
             StartStatisticExec(FProcessedSQL);
             fetch_res := Call(FIBApiCode(ApiStatement.ExecuteSingleton(
               FBase.ApiTransaction, Word(Database.SQLDialect),
-              xSQLDA, FSQLRecord.FXSQLDA)), False);
+              xSQLDA, FSQLRecord.FVars)), False);
             EndStatisticExec(FProcessedSQL);
             if Assigned(Database.SQLLogger) and (lfQExecute in Database.SQLLogger.LogFlags) then
               DoLog;
@@ -4827,7 +4802,7 @@ begin
   begin
     // Go to the next record...
     Reset8087CW;
-    Fetched := ApiStatement.Fetch(Word(FBase.Database.SQLDialect), FSQLRecord.FXSQLDA);
+    Fetched := ApiStatement.Fetch(Word(FBase.Database.SQLDialect), FSQLRecord.FVars);
     Call(FIBApiCode(Fetched = frRow), False);
 
     if (Fetched <> frRow) then
@@ -5247,7 +5222,7 @@ end;
 function TFIBQuery.GetSQLParams: TFIBXSQLDA;
 begin
   BuildDeferredSQL;
-  if (FUserSQLParams.FXSQLDA = nil) and not FUserParamsCreated then
+  if (FUserSQLParams.FVars = nil) and not FUserParamsCreated then
     SQLChange(nil);
   Result := FUserSQLParams;
 end;
@@ -5285,7 +5260,6 @@ var
 
   ParamList: TFIBXSQLDA;
   NewParams: TFIBXSQLDA;
-  tempVar, tempVar1: TFIBVarData;
   ParVar, NParVar: TFIBXSQLVAR;
 
   PCount, ind: Integer;
@@ -5603,7 +5577,6 @@ begin
     NewParams := TFIBXSQLDA.Create(True);
 
     NewParams.FQuery := Self;
-    NewParams.FXSQLDA := nil;
 
     if IsUserSQL then
       ParamList := FUserSQLParams
@@ -5676,18 +5649,11 @@ begin
         ParVar.FDefMacroValue := NParVar.FDefMacroValue;
         ParVar.FBeginPosInText := NParVar.FBeginPosInText;
         ParVar.FEndPosInText := NParVar.FEndPosInText;
-        tempVar := NParVar.FXSQLVAR^;
-        tempVar1 := ParVar.FXSQLVAR^;
+        // the two change places, each with its record
         NParVar.FParent := ParamList;
-        NParVar.FXSQLVAR^.SQLType := ParVar.FXSQLVAR^.SQLType;
         ParamList.FXSQLVARs^[ParVar.FIndex] := NParVar;
-        ParamList.FXSQLDA^.SqlVar[ParVar.FIndex] := tempVar;
-
         NewParams.FXSQLVARs^[i] := ParVar;
-        NewParams.FXSQLDA^.SqlVar[i] := tempVar1;
-        ParVar.FXSQLVAR := @NewParams.FXSQLDA^.SqlVar[i];
-        ParamList[ParVar.FIndex].FXSQLVAR := @ParamList.FXSQLDA^.SqlVar
-          [ParVar.FIndex];
+        ParamList.FVars.Exchange(ParVar.FIndex, NewParams.FVars, i);
         ind := ParamList.FNames.IndexOfObject(TObject(ParVar.FIndex));
         if ind > -1 then
           ParamList.FNames.Delete(ind);
@@ -5742,9 +5708,9 @@ begin
   for i := 0 to FSQLParams.Count - 1 do
     with FSQLParams.FXSQLVARs^[i], FXSQLVAR^ do
     begin
-      FRelationName := DecodeName(XSQLVARName(RelName, relname_length));
-      FSqlName := DecodeName(XSQLVARName(SqlName, sqlname_length));
-      NamesCut := NamesCut or XSQLVARNameCut(relname_length) or XSQLVARNameCut(sqlname_length);
+      FRelationName := DecodeName(RelName);
+      FSqlName := DecodeName(SqlName);
+      NamesCut := NamesCut or XSQLVARNameCut(RelName) or XSQLVARNameCut(SqlName);
     end;
   if (FSQLParams.Count > 0) and FullNamesNeeded(NamesCut) then
     ReadDescribeInfo(FSQLParams, True);
@@ -5839,7 +5805,7 @@ var
   res_buffer: array [0 .. 7] of AnsiChar;
   i: Integer;
   Api: IFIBApi;
-  ParamsSQLDA: PXSQLDA;
+  ParamsSQLDA: TFIBVarList;
   BlobValue: AnsiString;
   tmpVar: TFIBXSQLVAR;
   function NeedTransformUserSQL: Boolean;
@@ -5920,7 +5886,7 @@ begin
       Call(FIBApiCode(ApiStatement.Allocate(FBase.ApiAttachment)), True);
       FSQLRecord.Count := 1;
       Call(FIBApiCode(ApiStatement.Prepare(FBase.ApiTransaction,
-        FPreparedSQL, Word(Database.SQLDialect), FSQLRecord.FXSQLDA)), True);
+        FPreparedSQL, Word(Database.SQLDialect), FSQLRecord.FVars)), True);
 
       (* After preparing the statement, query the stmt type and possibly
         create a FSQLRecord "holder" *)
@@ -5949,19 +5915,19 @@ begin
           begin
             // We already know how many inputs there are, so...
             if FDiffParams then
-              ParamsSQLDA := FSQLParams.FXSQLDA
+              ParamsSQLDA := FSQLParams.FVars
             else
-              ParamsSQLDA := FUserSQLParams.FXSQLDA;
+              ParamsSQLDA := FUserSQLParams.FVars;
             if (ParamsSQLDA <> nil) then
             begin
               if FDiffParams and FHaveMacros then // !!!
                 SaveRestoreValues(FSQLParams, True);
-              if Call(FIBApiCode(ApiStatement.DescribeInput(Word(Database.SQLDialect), FSQLParams.FXSQLDA)),
+              if Call(FIBApiCode(ApiStatement.DescribeInput(Word(Database.SQLDialect), FSQLParams.FVars)),
                 False) > 0 then
                 IBError(Database.ClientLibrary, Self)
               else
               begin
-                if (ParamsSQLDA = FUserSQLParams.FXSQLDA) then
+                if (ParamsSQLDA = FUserSQLParams.FVars) then
                   for i := 0 to Pred(FUserSQLParams.Count) do
                   begin
                     tmpVar := FSQLParams.FXSQLVARs^[i];
@@ -6013,12 +5979,12 @@ begin
             end;
             if FSQLType in [SQLSelect, SQLSelectForUpdate, SQLExecProcedure] then
             begin
-              if FSQLRecord.FXSQLDA^.sqld > FSQLRecord.FXSQLDA^.sqln then
+              if FSQLRecord.FVars.Count > FSQLRecord.FVars.Room then
               begin
-                FSQLRecord.Count := FSQLRecord.FXSQLDA^.sqld;
-                Call(FIBApiCode(ApiStatement.DescribeOutput(Word(Database.SQLDialect), FSQLRecord.FXSQLDA)), True);
+                FSQLRecord.Count := FSQLRecord.FVars.Count;
+                Call(FIBApiCode(ApiStatement.DescribeOutput(Word(Database.SQLDialect), FSQLRecord.FVars)), True);
               end
-              else if FSQLRecord.FXSQLDA^.sqld = 0 then
+              else if FSQLRecord.FVars.Count = 0 then
                 FSQLRecord.Count := 0;
               FSQLRecord.Initialize;
             end

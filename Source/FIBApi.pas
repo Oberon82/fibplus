@@ -31,10 +31,43 @@ uses
   SysUtils, ibase, ib_externals, FIBPlatforms;
 
 type
-  // One column or parameter. Still the XSQLVAR of the ISC API; the name is the one the
-  // components use, so that FIBPlus can have a record of its own
-  TFIBVarData = TXSQLVAR;
-  PFIBVarData = PXSQLVAR;
+  // One column or parameter. The fields are named as those of the XSQLVAR of the ISC API;
+  // the names of the column are the bytes the server sent
+  TFIBVarData = record
+    sqltype: Short; // the lowest bit says nullable
+    sqlscale: Short;
+    sqlsubtype: Short;
+    sqllen: Short;
+    sqldata: TFIBDataBuffer;
+    sqlind: PShort;
+    sqlname: AnsiString;
+    relname: AnsiString;
+    ownname: AnsiString;
+    aliasname: AnsiString;
+  end;
+
+  PFIBVarData = ^TFIBVarData;
+
+  // The columns of a row or the parameters of a statement. A record stays where it is while
+  // the list grows or lists exchange records, so pointers to it stay valid. What sqldata and
+  // sqlind point to belongs to the owner of the list
+  TFIBVarList = class
+  private
+    FItems: array of PFIBVarData;
+    FRoom: Integer;
+    FCount: Integer;
+    function GetItem(Index: Integer): PFIBVarData;
+  public
+    destructor Destroy; override;
+    // Records for the indexes below Value, those there already are kept
+    procedure Grow(Value: Integer);
+    procedure Exchange(Index: Integer; Other: TFIBVarList; OtherIndex: Integer);
+    // How many a description may fill
+    property Room: Integer read FRoom write FRoom;
+    // How many there are. More than Room after the description of a statement with more
+    property Count: Integer read FCount write FCount;
+    property Items[Index: Integer]: PFIBVarData read GetItem; default;
+  end;
 
   // One error or warning code of the status, with the arguments of its message
   TFIBApiStatusItem = record
@@ -136,23 +169,23 @@ type
     frError // see IFIBApi.Status
   );
 
-  // A prepared statement with its cursor. TFIBXSQLDA stays the format of parameters and rows
+  // A prepared statement with its cursor
   IFIBApiStatement = interface
     ['{1F8C4A2E-6B93-4D07-A5C1-3E9D7B20F648}']
     function Allocate(const Attachment: IFIBApiAttachment): Boolean;
     // Output receives the columns, as far as it has room
     function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Output: PXSQLDA): Boolean;
-    function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
-    function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+      Dialect: Word; Output: TFIBVarList): Boolean;
+    function DescribeInput(Dialect: Word; Params: TFIBVarList): Boolean;
+    function DescribeOutput(Dialect: Word; Output: TFIBVarList): Boolean;
     // For a SELECT this opens the cursor. Output is then what the rows will be fetched into,
     // as described and with the types the caller wants them in; nil for other statements
     function Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-      Params, Output: PXSQLDA): Boolean;
+      Params, Output: TFIBVarList): Boolean;
     // A statement which returns one row at once (EXECUTE PROCEDURE, RETURNING)
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
-      Params, Output: PXSQLDA): Boolean;
-    function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+      Params, Output: TFIBVarList): Boolean;
+    function Fetch(Dialect: Word; Output: TFIBVarList): TFIBApiFetch;
     function CloseCursor: Boolean;
     function Drop: Boolean;
     // For WHERE CURRENT OF
@@ -196,7 +229,7 @@ type
     // Runs a statement which returns nothing. Transaction is nil for what runs without one
     // (SET ...) and for CREATE DATABASE, which attaches
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Params: PXSQLDA = nil): Boolean;
+      Dialect: Word; Params: TFIBVarList = nil): Boolean;
   end;
 
   // For each client library and API
@@ -214,6 +247,45 @@ type
 function FIBApiCode(Success: Boolean): ISC_STATUS;
 
 implementation
+
+destructor TFIBVarList.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to Integer(High(FItems)) do
+    Dispose(FItems[I]);
+  inherited Destroy;
+end;
+
+function TFIBVarList.GetItem(Index: Integer): PFIBVarData;
+begin
+  Result := FItems[Index];
+end;
+
+procedure TFIBVarList.Grow(Value: Integer);
+var
+  I, Old: Integer;
+begin
+  Old := Integer(Length(FItems));
+  if Value <= Old then
+    Exit;
+  SetLength(FItems, Value);
+  for I := Old to Value - 1 do
+  begin
+    New(FItems[I]);
+    // New initializes only the strings
+    FillChar(FItems[I]^, SizeOf(TFIBVarData), 0);
+  end;
+end;
+
+procedure TFIBVarList.Exchange(Index: Integer; Other: TFIBVarList; OtherIndex: Integer);
+var
+  Item: PFIBVarData;
+begin
+  Item := FItems[Index];
+  FItems[Index] := Other.FItems[OtherIndex];
+  Other.FItems[OtherIndex] := Item;
+end;
 
 function FIBApiCode(Success: Boolean): ISC_STATUS;
 begin

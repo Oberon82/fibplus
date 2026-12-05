@@ -109,21 +109,35 @@ type
     function Cancel: Boolean;
   end;
 
+  // The XSQLDA which the ISC API wants for a list of variables, filled again for each call.
+  // The values stay where the list has them
+  TFIBLegacyVars = record
+    FBlock: TBytes;
+    // nil without a list. WithNames for a call which describes
+    function Make(List: TFIBVarList; WithNames: Boolean): PXSQLDA;
+    // what the client has described into the XSQLDA of the last Make
+    procedure Take(List: TFIBVarList);
+  end;
+
   TFIBLegacyStatement = class(TInterfacedObject, IFIBApiStatement)
   private
     FClientLibrary: IFIBClientLibrary;
     FStmtHandle: PISC_STMT_HANDLE;
+    // kept, so that a fetch does not allocate
+    FInput: TFIBLegacyVars;
+    FOutput: TFIBLegacyVars;
+    function Describe(Input: Boolean; Dialect: Word; List: TFIBVarList): Boolean;
   public
     constructor Create(const ClientLibrary: IFIBClientLibrary; StmtHandle: PISC_STMT_HANDLE);
     function Allocate(const Attachment: IFIBApiAttachment): Boolean;
     function Prepare(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Output: PXSQLDA): Boolean;
-    function DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
-    function DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
-    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params, Output: PXSQLDA): Boolean;
+      Dialect: Word; Output: TFIBVarList): Boolean;
+    function DescribeInput(Dialect: Word; Params: TFIBVarList): Boolean;
+    function DescribeOutput(Dialect: Word; Output: TFIBVarList): Boolean;
+    function Execute(const Transaction: IFIBApiTransaction; Dialect: Word; Params, Output: TFIBVarList): Boolean;
     function ExecuteSingleton(const Transaction: IFIBApiTransaction; Dialect: Word;
-      Params, Output: PXSQLDA): Boolean;
-    function Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+      Params, Output: TFIBVarList): Boolean;
+    function Fetch(Dialect: Word; Output: TFIBVarList): TFIBApiFetch;
     function CloseCursor: Boolean;
     function Drop: Boolean;
     function SetCursorName(const Name: FIBByteString): Boolean;
@@ -155,7 +169,7 @@ type
     function PutSlice(const Transaction: IFIBApiTransaction; var ArrayID: TISC_QUAD;
       const SDL: FIBByteString; Buffer: Pointer; BufferSize: Integer): Boolean;
     function ExecuteImmediate(const Transaction: IFIBApiTransaction; const SQL: FIBByteString;
-      Dialect: Word; Params: PXSQLDA = nil): Boolean;
+      Dialect: Word; Params: TFIBVarList = nil): Boolean;
     function HandlePtr: PISC_DB_HANDLE;
   end;
 
@@ -463,6 +477,100 @@ begin
   FStmtHandle := StmtHandle;
 end;
 
+// The variables of an XSQLDA
+
+procedure NameToArray(const Name: AnsiString; var Target: array of AnsiChar; var Count: Short);
+var
+  L: Integer;
+begin
+  L := Integer(Length(Name));
+  if L > High(Target) + 1 then
+    L := High(Target) + 1;
+  if L > 0 then
+    Move(Pointer(Name)^, Target[0], L);
+  Count := Short(L);
+end;
+
+function NameOfArray(const Source: array of AnsiChar; Count: Short): AnsiString;
+var
+  L: Integer;
+begin
+  L := Count;
+  if L > Length(Source) then
+    L := Integer(Length(Source))
+  else if L < 0 then
+    L := 0;
+  SetString(Result, PAnsiChar(@Source[0]), L);
+end;
+
+function TFIBLegacyVars.Make(List: TFIBVarList; WithNames: Boolean): PXSQLDA;
+var
+  I, Size: Integer;
+  Source: PFIBVarData;
+  Target: PXSQLVAR;
+begin
+  if List = nil then
+    Exit(nil);
+  I := List.Room;
+  if I < 1 then
+    I := 1;
+  Size := XSQLDA_LENGTH(I);
+  if Length(FBlock) < Size then
+    SetLength(FBlock, Size);
+  Result := PXSQLDA(Pointer(FBlock));
+  FillChar(Result^, Size, 0);
+  Result^.version := SQLDA_VERSION_CURRENT;
+  Result^.sqln := Short(List.Room);
+  Result^.sqld := Short(List.Count);
+  Target := @Result^.sqlvar[0];
+  for I := 0 to List.Room - 1 do
+  begin
+    Source := List[I];
+    Target^.sqltype := Source^.sqltype;
+    Target^.sqlscale := Source^.sqlscale;
+    Target^.sqlsubtype := Source^.sqlsubtype;
+    Target^.sqllen := Source^.sqllen;
+    Target^.sqldata := Source^.sqldata;
+    Target^.sqlind := Source^.sqlind;
+    if WithNames then
+    begin
+      NameToArray(Source^.sqlname, Target^.sqlname, Target^.sqlname_length);
+      NameToArray(Source^.relname, Target^.relname, Target^.relname_length);
+      NameToArray(Source^.ownname, Target^.ownname, Target^.ownname_length);
+      NameToArray(Source^.aliasname, Target^.aliasname, Target^.aliasname_length);
+    end;
+    Inc(PByte(Target), SizeOf(TXSQLVAR));
+  end;
+end;
+
+procedure TFIBLegacyVars.Take(List: TFIBVarList);
+var
+  SQLDA: PXSQLDA;
+  Source: PXSQLVAR;
+  Target: PFIBVarData;
+  I, Count: Integer;
+begin
+  SQLDA := PXSQLDA(Pointer(FBlock));
+  List.Count := SQLDA^.sqld;
+  Count := List.Count;
+  if Count > List.Room then
+    Count := List.Room;
+  Source := @SQLDA^.sqlvar[0];
+  for I := 0 to Count - 1 do
+  begin
+    Target := List[I];
+    Target^.sqltype := Source^.sqltype;
+    Target^.sqlscale := Source^.sqlscale;
+    Target^.sqlsubtype := Source^.sqlsubtype;
+    Target^.sqllen := Source^.sqllen;
+    Target^.sqlname := NameOfArray(Source^.sqlname, Source^.sqlname_length);
+    Target^.relname := NameOfArray(Source^.relname, Source^.relname_length);
+    Target^.ownname := NameOfArray(Source^.ownname, Source^.ownname_length);
+    Target^.aliasname := NameOfArray(Source^.aliasname, Source^.aliasname_length);
+    Inc(PByte(Source), SizeOf(TXSQLVAR));
+  end;
+end;
+
 // The handle of a transaction of this API
 function TransactionHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
 begin
@@ -476,42 +584,59 @@ begin
 end;
 
 function TFIBLegacyStatement.Prepare(const Transaction: IFIBApiTransaction;
-  const SQL: FIBByteString; Dialect: Word; Output: PXSQLDA): Boolean;
+  const SQL: FIBByteString; Dialect: Word; Output: TFIBVarList): Boolean;
 begin
   // length 0: the text is null terminated
   Result := FClientLibrary.isc_dsql_prepare(StatusVector, TransactionHandle(Transaction),
-    FStmtHandle, 0, PAnsiChar(SQL), Dialect, Output) = 0;
+    FStmtHandle, 0, PAnsiChar(SQL), Dialect, FOutput.Make(Output, True)) = 0;
+  if Result and (Output <> nil) then
+    FOutput.Take(Output);
 end;
 
-function TFIBLegacyStatement.DescribeInput(Dialect: Word; Params: PXSQLDA): Boolean;
+function TFIBLegacyStatement.Describe(Input: Boolean; Dialect: Word; List: TFIBVarList): Boolean;
+var
+  Vars: TFIBLegacyVars;
+  SQLDA: PXSQLDA;
 begin
-  Result := FClientLibrary.isc_dsql_describe_bind(StatusVector, FStmtHandle, Dialect, Params) = 0;
+  SQLDA := Vars.Make(List, True);
+  if Input then
+    Result := FClientLibrary.isc_dsql_describe_bind(StatusVector, FStmtHandle, Dialect, SQLDA) = 0
+  else
+    Result := FClientLibrary.isc_dsql_describe(StatusVector, FStmtHandle, Dialect, SQLDA) = 0;
+  if Result and (List <> nil) then
+    Vars.Take(List);
 end;
 
-function TFIBLegacyStatement.DescribeOutput(Dialect: Word; Output: PXSQLDA): Boolean;
+function TFIBLegacyStatement.DescribeInput(Dialect: Word; Params: TFIBVarList): Boolean;
 begin
-  Result := FClientLibrary.isc_dsql_describe(StatusVector, FStmtHandle, Dialect, Output) = 0;
+  Result := Describe(True, Dialect, Params);
+end;
+
+function TFIBLegacyStatement.DescribeOutput(Dialect: Word; Output: TFIBVarList): Boolean;
+begin
+  Result := Describe(False, Dialect, Output);
 end;
 
 function TFIBLegacyStatement.Execute(const Transaction: IFIBApiTransaction; Dialect: Word;
-  Params, Output: PXSQLDA): Boolean;
+  Params, Output: TFIBVarList): Boolean;
 begin
   Result := FClientLibrary.isc_dsql_execute(StatusVector, TransactionHandle(Transaction),
-    FStmtHandle, Dialect, Params) = 0;
+    FStmtHandle, Dialect, FInput.Make(Params, False)) = 0;
 end;
 
 function TFIBLegacyStatement.ExecuteSingleton(const Transaction: IFIBApiTransaction;
-  Dialect: Word; Params, Output: PXSQLDA): Boolean;
+  Dialect: Word; Params, Output: TFIBVarList): Boolean;
 begin
   Result := FClientLibrary.isc_dsql_execute2(StatusVector, TransactionHandle(Transaction),
-    FStmtHandle, Dialect, Params, Output) = 0;
+    FStmtHandle, Dialect, FInput.Make(Params, False), FOutput.Make(Output, False)) = 0;
 end;
 
-function TFIBLegacyStatement.Fetch(Dialect: Word; Output: PXSQLDA): TFIBApiFetch;
+function TFIBLegacyStatement.Fetch(Dialect: Word; Output: TFIBVarList): TFIBApiFetch;
 var
   Code: ISC_STATUS;
 begin
-  Code := FClientLibrary.isc_dsql_fetch(StatusVector, FStmtHandle, Dialect, Output);
+  Code := FClientLibrary.isc_dsql_fetch(StatusVector, FStmtHandle, Dialect,
+    FOutput.Make(Output, False));
   if Code = 0 then
     Result := frRow
   else if Code = 100 then
@@ -691,10 +816,11 @@ begin
 end;
 
 function TFIBLegacyAttachment.ExecuteImmediate(const Transaction: IFIBApiTransaction;
-  const SQL: FIBByteString; Dialect: Word; Params: PXSQLDA): Boolean;
+  const SQL: FIBByteString; Dialect: Word; Params: TFIBVarList): Boolean;
 var
   NoTransaction: TISC_TR_HANDLE;
   Handle: PISC_TR_HANDLE;
+  Vars: TFIBLegacyVars;
 begin
   NoTransaction := nil;
   if Transaction = nil then
@@ -702,7 +828,7 @@ begin
   else
     Handle := TRHandle(Transaction);
   Result := FClientLibrary.isc_dsql_execute_immediate(StatusVector, FDBHandle, Handle, 0,
-    PAnsiChar(SQL), Dialect, Params) = 0;
+    PAnsiChar(SQL), Dialect, Vars.Make(Params, False)) = 0;
 end;
 
 function TFIBLegacyAttachment.TRHandle(const Transaction: IFIBApiTransaction): PISC_TR_HANDLE;
