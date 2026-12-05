@@ -670,7 +670,7 @@ begin
     finally
       Stream.Free;
     end;
-    Assert.AreEqual(Length(Data), Integer(Loaded.Size));
+    Assert.AreEqual(Integer(Length(Data)), Integer(Loaded.Size));
     Assert.IsTrue(CompareMem(Loaded.Memory, @Data[0], Length(Data)), 'content');
   finally
     Loaded.Free;
@@ -763,6 +763,8 @@ var
   ID: TISC_QUAD;
   Info: TFIBArray;
   Written, Loaded: TBytes;
+  // dcc64 does not resolve WillRaise with these anonymous methods written in the call
+  Read: TProc;
 begin
   ExecSQL('create table A (N integer[1:3])');
   // it reads the metadata in this transaction
@@ -779,21 +781,23 @@ begin
     Info.PutSlice(PAnsiChar(@Written[0]), ID, FOO.ApiAttachment, FOOTransaction.ApiTransaction);
     Assert.IsTrue((ID.gds_quad_high <> 0) or (ID.gds_quad_low <> 0), 'ID');
     SetLength(Loaded, Info.ArraySize);
-    Assert.WillRaise(
+    Read :=
       procedure
       begin
         Info.GetSlice(@ID, PAnsiChar(@Loaded[0]), FOO.ApiAttachment,
           FOOTransaction.ApiTransaction);
-      end, EFIBInterBaseError, 'OO');
+      end;
+    Assert.WillRaise(Read, EFIBInterBaseError, 'OO');
 
     FillChar(ID, SizeOf(ID), 0);
     Info.PutSlice(PAnsiChar(@Written[0]), ID, Database.ApiAttachment, Transaction.ApiTransaction);
-    Assert.WillRaise(
+    Read :=
       procedure
       begin
         Info.GetSlice(@ID, PAnsiChar(@Loaded[0]), Database.ApiAttachment,
           Transaction.ApiTransaction);
-      end, EFIBInterBaseError, 'legacy');
+      end;
+    Assert.WillRaise(Read, EFIBInterBaseError, 'legacy');
   finally
     Info.Free;
   end;
